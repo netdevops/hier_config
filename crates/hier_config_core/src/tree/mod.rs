@@ -1,6 +1,11 @@
 pub mod children;
 pub mod node;
 
+// White-box regressions deliberately construct layouts the public API cannot.
+#[cfg(test)]
+#[path = "../../tests/white_box/mod.rs"]
+mod white_box;
+
 pub use children::Children;
 pub use node::Node;
 
@@ -9,6 +14,7 @@ use crate::driver::Driver;
 use crate::models::{Dump, DumpLine, Instance, MatchRule, Platform, TagRule, TextStyle};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::ops::Index;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +96,7 @@ fn expand_reference_re(reference_re: &str, escaped_name: &str) -> String {
 /// An arena-backed hierarchical configuration tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tree {
-    pub arena: Arena<Node>,
+    arena: Arena<Node>,
     pub root: NodeId,
     pub driver: Driver,
 }
@@ -98,6 +104,15 @@ pub struct Tree {
 impl Default for Tree {
     fn default() -> Self {
         Self::new(Driver::default())
+    }
+}
+
+impl Index<NodeId> for Tree {
+    type Output = Node;
+
+    #[inline]
+    fn index(&self, id: NodeId) -> &Node {
+        &self.arena[id]
     }
 }
 
@@ -206,9 +221,71 @@ impl Tree {
         self.arena.get(id)
     }
 
-    /// Gets a mutable reference to a node.
-    pub fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+    fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
         self.arena.get_mut(id)
+    }
+
+    pub(crate) fn node_mut(&mut self, id: NodeId) -> &mut Node {
+        &mut self.arena[id]
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "staged accessor for later native fast paths")
+    )]
+    pub(crate) const fn arena(&self) -> &Arena<Node> {
+        &self.arena
+    }
+
+    pub(crate) fn reserve_nodes(&mut self, additional: usize) {
+        self.arena.reserve(additional);
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "staged storage primitive; the parser layer calls it after loading"
+        )
+    )]
+    pub(crate) fn shrink_node_storage(&mut self) {
+        self.arena.shrink_excess();
+    }
+
+    /// Number of live nodes, including the root and any unattached nodes.
+    pub const fn storage_len(&self) -> usize {
+        self.arena.len()
+    }
+
+    /// Updates the indentation recorded on a live node.
+    pub fn set_real_indent_level(&mut self, id: NodeId, value: i32) {
+        if let Some(node) = self.get_mut(id) {
+            node.real_indent_level = value;
+        }
+    }
+
+    /// Updates the sort weight of a live node.
+    pub fn set_node_order_weight(&mut self, id: NodeId, value: i32) {
+        if let Some(node) = self.get_mut(id) {
+            node.order_weight = value;
+        }
+    }
+
+    /// Marks whether a live node is new in the configuration.
+    pub fn set_new_in_config(&mut self, id: NodeId, value: bool) {
+        if let Some(node) = self.get_mut(id) {
+            node.new_in_config = value;
+        }
+    }
+
+    /// Gets the comments of a live node without exposing its links for mutation.
+    pub fn comments_mut(&mut self, id: NodeId) -> Option<&mut BTreeSet<String>> {
+        self.get_mut(id).map(Node::comments_mut)
+    }
+
+    /// Gets the instances of a live node without exposing its links for mutation.
+    pub fn instances_mut(&mut self, id: NodeId) -> Option<&mut Vec<Instance>> {
+        self.get_mut(id).map(Node::instances_mut)
     }
 
     /// Distance from `node_id` to the root (root has depth 0, top-level children have depth 1).
@@ -315,7 +392,122 @@ impl Tree {
         check_if_present: bool,
         return_if_present: bool,
     ) -> Result<NodeId, TreeError> {
+        let trimmed = self.validated_child_text(parent_id, text)?;
+        let indent = self.child_indent(parent_id);
+        self.add_validated_child(
+            parent_id,
+            Arc::from(trimmed),
+            indent,
+            check_if_present,
+            return_if_present,
+        )
+    }
+
+    /// [`Tree::add_child`] for the parser's per-line hot path.
+    ///
+    /// `make_text` receives the child's position under `parent_id` and returns
+    /// its text, which the parser has already trimmed. The new node's
+    /// `real_indent_level` is `indent`. The parent is looked up once to
+    /// validate and once to index and append the child, instead of per step,
+    /// and the depth walk is skipped for parents within one level of the root.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "staged insertion primitive; the parser layer calls it per line"
+        )
+    )]
+    pub(crate) fn add_parsed_child(
+        &mut self,
+        parent_id: NodeId,
+        indent: i32,
+        make_text: impl FnOnce(usize) -> Arc<str>,
+    ) -> Result<NodeId, TreeError> {
+        let root = self.root;
+        let Some(parent) = self.arena.get(parent_id) else {
+            return Err(TreeError::InvalidParent(parent_id));
+        };
+        let position = parent.children.len();
+        let shallow = parent_id == root || parent.parent == Some(root);
+        let text = make_text(position);
+        debug_assert_eq!(text.as_ref(), text.trim());
+        if text.is_empty() {
+            return Err(TreeError::EmptyText);
+        }
+        if !shallow && self.depth_at_least(parent_id, MAX_TREE_DEPTH) {
+            return Err(TreeError::MaxDepthExceeded(MAX_TREE_DEPTH));
+        }
+
+        let predicted = self.arena.next_id();
+        let children = &mut self.arena[parent_id].children;
+        if children.claim(&text, predicted).is_none() {
+            children.push_claimed(predicted);
+            let child_id = self.insert_child_node(parent_id, text, indent);
+            debug_assert_eq!(child_id, predicted);
+            return Ok(child_id);
+        }
+        self.add_validated_child(parent_id, text, indent, true, false)
+    }
+
+    /// Links a new child carrying `shared` under `parent_id`.
+    ///
+    /// Takes the text by value and moves it into the node, so the only extra
+    /// reference is the parent's index entry; borrowing it would cost a further
+    /// reference-count increment and decrement for every parsed line.
+    fn add_validated_child(
+        &mut self,
+        parent_id: NodeId,
+        shared: Arc<str>,
+        indent: i32,
+        check_if_present: bool,
+        return_if_present: bool,
+    ) -> Result<NodeId, TreeError> {
+        let predicted = self.arena.next_id();
+        if !check_if_present {
+            self.arena[parent_id]
+                .children
+                .append(&shared, predicted, true);
+            let child_id = self.insert_child_node(parent_id, shared, indent);
+            debug_assert_eq!(child_id, predicted);
+            return Ok(child_id);
+        }
+
+        let Some(existing_id) = self.arena[parent_id].children.claim(&shared, predicted) else {
+            let child_id = self.insert_child_node(parent_id, shared, indent);
+            debug_assert_eq!(child_id, predicted);
+            self.arena[parent_id].children.push_claimed(child_id);
+            return Ok(child_id);
+        };
+
+        if self.is_duplicate_child_allowed(parent_id) {
+            self.arena[parent_id]
+                .children
+                .append(&shared, predicted, false);
+            let child_id = self.insert_child_node(parent_id, shared, indent);
+            debug_assert_eq!(child_id, predicted);
+            return Ok(child_id);
+        }
+        if return_if_present {
+            return Ok(existing_id);
+        }
+        let mut path = self.path(parent_id);
+        path.push(shared.to_string());
+        Err(TreeError::DuplicateChild(path))
+    }
+
+    /// Trims `text` and checks that it can become a child of `parent_id`.
+    fn validated_child_text<'t>(
+        &self,
+        parent_id: NodeId,
+        text: &'t str,
+    ) -> Result<&'t str, TreeError> {
         let trimmed = text.trim();
+        self.validate_child(parent_id, trimmed)?;
+        Ok(trimmed)
+    }
+
+    /// Checks that already-trimmed `trimmed` can become a child of `parent_id`.
+    fn validate_child(&self, parent_id: NodeId, trimmed: &str) -> Result<(), TreeError> {
         if trimmed.is_empty() {
             return Err(TreeError::EmptyText);
         }
@@ -324,42 +516,63 @@ impl Tree {
             return Err(TreeError::InvalidParent(parent_id));
         }
 
-        // Central depth guard: every node in the tree is created here, so bounding
-        // depth once keeps the recursive traversals (XML, remediation, dumping)
-        // from overflowing the stack. See `MAX_TREE_DEPTH`.
+        // Central depth guard: every node in the tree is created through here, so
+        // bounding depth once keeps the recursive traversals (XML, remediation,
+        // dumping) from overflowing the stack. See `MAX_TREE_DEPTH`.
         if self.depth_at_least(parent_id, MAX_TREE_DEPTH) {
             return Err(TreeError::MaxDepthExceeded(MAX_TREE_DEPTH));
         }
+        Ok(())
+    }
 
-        if check_if_present && let Some(existing_id) = self.arena[parent_id].children.get(trimmed) {
-            if self.is_duplicate_child_allowed(parent_id) {
-                let shared: Arc<str> = Arc::from(trimmed);
-                let mut node = Node::from_shared_text(Arc::clone(&shared), Some(parent_id));
-                let parent_real_indent = self.arena[parent_id].real_indent_level;
-                node.real_indent_level = parent_real_indent + 1;
-                let child_id = self.arena.insert(node);
-                self.arena[parent_id]
-                    .children
-                    .append(&shared, child_id, false);
-                return Ok(child_id);
-            }
-            if return_if_present {
-                return Ok(existing_id);
-            }
-            let mut path = self.path(parent_id);
-            path.push(trimmed.to_string());
-            return Err(TreeError::DuplicateChild(path));
-        }
+    /// Inserts a node whose parent is `parent_id` without linking it into the
+    /// parent's children, at `real_indent_level` `indent`.
+    fn insert_child_node(&mut self, parent_id: NodeId, text: Arc<str>, indent: i32) -> NodeId {
+        let mut node = Node::from_shared_text(text, Some(parent_id));
+        node.real_indent_level = indent;
+        self.arena.insert(node)
+    }
 
-        let shared: Arc<str> = Arc::from(trimmed);
-        let mut node = Node::from_shared_text(Arc::clone(&shared), Some(parent_id));
-        let parent_real_indent = self.arena[parent_id].real_indent_level;
-        node.real_indent_level = parent_real_indent + 1;
-        let child_id = self.arena.insert(node);
-        self.arena[parent_id]
-            .children
-            .append(&shared, child_id, true);
+    /// The `real_indent_level` of a new child of `parent_id`.
+    fn child_indent(&self, parent_id: NodeId) -> i32 {
+        self.arena[parent_id].real_indent_level + 1
+    }
+
+    /// Appends a child sharing `text` to `parent_id` without a duplicate check,
+    /// validated like [`Self::add_child`].
+    ///
+    /// The first child carrying a text stays the one returned by lookups.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "staged primitive; the remediation layer calls it")
+    )]
+    pub(crate) fn append_shared_child(
+        &mut self,
+        parent_id: NodeId,
+        text: &Arc<str>,
+    ) -> Result<NodeId, TreeError> {
+        let trimmed = self.validated_child_text(parent_id, text)?;
+        let indent = self.child_indent(parent_id);
+        let child_id = if trimmed.len() == text.len() {
+            self.insert_child_node(parent_id, Arc::clone(text), indent)
+        } else {
+            self.insert_child_node(parent_id, Arc::from(trimmed), indent)
+        };
+        self.attach_child(parent_id, child_id);
         Ok(child_id)
+    }
+
+    /// Appends an unlinked child of `parent_id` to its children.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only append_shared_child links unattached children"
+        )
+    )]
+    fn attach_child(&mut self, parent_id: NodeId, child_id: NodeId) {
+        let text = Arc::clone(&self.arena[child_id].text);
+        self.arena[parent_id].children.append(&text, child_id, true);
     }
 
     /// Adds multiple children directly under `parent_id`.
@@ -1041,13 +1254,13 @@ impl Tree {
         }
     }
 
-    /// Sets the text of a node and rebuilds its parent's text mapping.
+    /// Sets the text of a node and updates its parent's text mapping.
     pub fn set_text(&mut self, node_id: NodeId, new_text: &str) {
-        let trimmed = new_text.trim();
-        self.arena[node_id].text = Arc::from(trimmed);
+        let shared: Arc<str> = Arc::from(new_text.trim());
+        let old_text = std::mem::replace(&mut self.arena[node_id].text, Arc::clone(&shared));
         if let Some(parent_id) = self.arena[node_id].parent {
             let mut parent_children = std::mem::take(&mut self.arena[parent_id].children);
-            parent_children.rebuild_mapping(&self.arena);
+            parent_children.retext(node_id, &old_text, &shared, &self.arena);
             self.arena[parent_id].children = parent_children;
         }
     }
@@ -1878,6 +2091,70 @@ mod tests {
                 "  ip address 192.168.1.1 255.255.255.0",
             ]
         );
+    }
+
+    #[test]
+    fn append_shared_child_skips_duplicate_check_and_keeps_first_indexed() {
+        let mut tree = Tree::for_platform(Platform::Generic);
+        let parent = tree
+            .add_child(tree.root, "interface Gi1", true, false)
+            .unwrap();
+        let first = tree.add_child(parent, "shutdown", true, false).unwrap();
+
+        let shared: Arc<str> = Arc::from("shutdown");
+        let second = tree.append_shared_child(parent, &shared).unwrap();
+        assert!(Arc::ptr_eq(&tree.arena[second].text, &shared));
+        assert_eq!(tree.arena[parent].children.len(), 2);
+        assert_eq!(tree.arena[parent].children.get("shutdown"), Some(first));
+        assert_eq!(tree.path(second), ["interface Gi1", "shutdown"]);
+        assert_eq!(
+            tree.arena[second].real_indent_level,
+            tree.arena[parent].real_indent_level + 1
+        );
+
+        let padded = tree
+            .append_shared_child(parent, &Arc::from("  description a "))
+            .unwrap();
+        assert_eq!(tree.arena[padded].text.as_ref(), "description a");
+        assert_eq!(
+            tree.arena[parent].children.get("description a"),
+            Some(padded)
+        );
+        assert!(matches!(
+            tree.append_shared_child(parent, &Arc::from("   ")),
+            Err(TreeError::EmptyText)
+        ));
+        assert_eq!(tree.arena[parent].children.len(), 3);
+    }
+
+    #[test]
+    fn add_parsed_child_rejects_stale_parents_and_empty_text() {
+        let mut tree = Tree::for_platform(Platform::Generic);
+        let stale = tree.add_child(tree.root, "gone", true, false).unwrap();
+        tree.delete_child(stale);
+        assert_eq!(
+            tree.add_parsed_child(stale, 0, |_| Arc::from("x")),
+            Err(TreeError::InvalidParent(stale))
+        );
+        assert_eq!(
+            tree.add_parsed_child(tree.root, 0, |_| Arc::from("")),
+            Err(TreeError::EmptyText)
+        );
+        assert!(tree.arena[tree.root].children.is_empty());
+    }
+
+    #[test]
+    fn reserved_node_storage_shrinks_only_after_a_large_overestimate() {
+        let mut tree = Tree::for_platform(Platform::Generic);
+        tree.reserve_nodes(1_000);
+        let child = tree
+            .add_parsed_child(tree.root, 0, |_| Arc::from("hostname a"))
+            .unwrap();
+        assert_eq!(tree[child].text.as_ref(), "hostname a");
+        assert!(tree.arena().capacity() >= 1_000);
+        tree.shrink_node_storage();
+        assert_eq!(tree.storage_len(), 2);
+        assert!(tree.arena().capacity() <= 2 * tree.storage_len());
     }
 
     #[test]

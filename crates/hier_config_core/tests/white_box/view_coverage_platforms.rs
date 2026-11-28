@@ -7,11 +7,11 @@
 
 use std::net::Ipv4Addr;
 
-use hier_config_core::view::{
+use crate::view::{
     InterfaceDot1qMode, InterfaceDuplex, InterfaceOps, InterfaceView, NacHostMode, StackMember,
     Vlan,
 };
-use hier_config_core::{
+use crate::{
     ConfigView, MatchRule, Platform, Tree, config_from_text, config_view, view_ops_for_platform,
 };
 

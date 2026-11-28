@@ -180,10 +180,7 @@ fn set_style_forward_and_rollback_retain_upstream_prediction_limitation() {
             "{platform:?}"
         );
         assert_eq!(report.unresolved_negations.len(), 1);
-        assert_eq!(
-            &*projected.arena[report.unresolved_negations[0]].text,
-            delete_old
-        );
+        assert_eq!(&*projected[report.unresolved_negations[0]].text, delete_old);
         let rollback = projected.config_to_get_to(&source).unwrap();
         assert_eq!(
             rollback.dump_simple(false),

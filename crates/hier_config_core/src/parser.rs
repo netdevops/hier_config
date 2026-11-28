@@ -171,10 +171,10 @@ impl ParserCursor {
         line: &str,
     ) -> Result<NodeId, TreeError> {
         // Walks back up the tree
-        while indent <= tree.arena[self.current_section].real_indent_level
+        while indent <= tree[self.current_section].real_indent_level
             && self.current_section != tree.root
         {
-            if let Some(parent) = tree.arena[self.current_section].parent {
+            if let Some(parent) = tree[self.current_section].parent {
                 self.current_section = parent;
             } else {
                 break;
@@ -182,12 +182,12 @@ impl ParserCursor {
         }
 
         // Walks down the tree by one step
-        if indent > tree.arena[self.most_recent_item].real_indent_level {
+        if indent > tree[self.most_recent_item].real_indent_level {
             self.current_section = self.most_recent_item;
         }
 
         let new_child = tree.add_child(self.current_section, line, true, false)?;
-        tree.arena[new_child].real_indent_level = indent;
+        tree.set_real_indent_level(new_child, indent);
         self.most_recent_item = new_child;
 
         Ok(new_child)
@@ -500,7 +500,7 @@ impl ParserState {
             self.banner.in_banner = false;
             let banner_text = self.banner.temp_banner.join("\n");
             let child = tree.add_child(tree.root, &banner_text, true, false)?;
-            tree.arena[child].real_indent_level = 0;
+            tree.set_real_indent_level(child, 0);
             self.cursor.reset_to_root(tree.root, child);
             self.banner.temp_banner.clear();
         }
@@ -542,7 +542,7 @@ pub fn parse_into_tree(tree: &mut Tree, config_raw: &str) -> Result<(), TreeErro
 
     // Most lines become a node, so sizing the arena up front avoids repeatedly
     // reallocating and copying the node table while parsing a large configuration.
-    tree.arena.reserve(splitlines(&config_text).count());
+    tree.reserve_nodes(splitlines(&config_text).count());
 
     for raw_line in splitlines(&config_text) {
         if state.banner.in_banner {
@@ -608,7 +608,7 @@ pub fn load_fast(tree: &mut Tree, lines: &[&str], run_post_load: bool) -> Result
 
     // Nearly every line becomes a node, so sizing the arena up front avoids the
     // repeated grow-and-copy of a node table whose entries are hundreds of bytes.
-    tree.arena.reserve(lines.len());
+    tree.reserve_nodes(lines.len());
 
     for original_line in lines {
         let trimmed_left = original_line.trim_start();
@@ -752,7 +752,7 @@ pub fn from_dump(driver: Driver, dump: &Dump) -> Result<Tree, TreeError> {
         let parent = if item.depth == 1 {
             tree.root
         } else if tree.depth(last_item) == item.depth {
-            tree.arena[last_item].parent.unwrap_or(tree.root)
+            tree[last_item].parent.unwrap_or(tree.root)
         } else if tree.depth(last_item) + 1 == item.depth {
             last_item
         } else {
@@ -765,7 +765,7 @@ pub fn from_dump(driver: Driver, dump: &Dump) -> Result<Tree, TreeError> {
         };
 
         let new_id = tree.add_child(parent, &item.text, false, false)?;
-        let node = &mut tree.arena[new_id];
+        let node = tree.node_mut(new_id);
         // Only touch the extras block when the dump actually carries something,
         // so the common unadorned line never allocates one.
         if !item.tags.is_empty() {
@@ -853,20 +853,15 @@ router bgp 65000
         let mut tree = Tree::for_platform(Platform::CiscoIos);
         load_from_str(&mut tree, config).unwrap();
 
-        assert_eq!(tree.arena[tree.root].children.len(), 3);
-        let iface = tree.arena[tree.root]
+        assert_eq!(tree[tree.root].children.len(), 3);
+        let iface = tree[tree.root]
             .children
             .get("interface GigabitEthernet0/1")
             .unwrap();
-        assert_eq!(tree.arena[iface].children.len(), 2);
+        assert_eq!(tree[iface].children.len(), 2);
+        assert!(tree[iface].children.get("description Uplink").is_some());
         assert!(
-            tree.arena[iface]
-                .children
-                .get("description Uplink")
-                .is_some()
-        );
-        assert!(
-            tree.arena[iface]
+            tree[iface]
                 .children
                 .get("ip address 10.0.0.1 255.255.255.0")
                 .is_some()
@@ -886,14 +881,10 @@ interface Loopback0
         let mut tree = Tree::for_platform(Platform::CiscoIos);
         load_from_str(&mut tree, config).unwrap();
 
-        assert_eq!(tree.arena[tree.root].children.len(), 3);
-        let banner_node = tree.arena[tree.root].children.as_slice()[1];
-        assert!(tree.arena[banner_node].text.starts_with("banner motd ^"));
-        assert!(
-            tree.arena[banner_node]
-                .text
-                .contains("Authorized Access Only!")
-        );
+        assert_eq!(tree[tree.root].children.len(), 3);
+        let banner_node = tree[tree.root].children.as_slice()[1];
+        assert!(tree[banner_node].text.starts_with("banner motd ^"));
+        assert!(tree[banner_node].text.contains("Authorized Access Only!"));
     }
 
     #[test]
@@ -939,10 +930,10 @@ interface GigabitEthernet0/1
         let mut tree = Tree::for_platform(Platform::CiscoIos);
         load_from_str(&mut tree, config).unwrap();
         assert!(
-            tree.arena[tree.root]
+            tree[tree.root]
                 .children
                 .iter()
-                .any(|id| tree.arena[id].text.starts_with("banner motd"))
+                .any(|id| tree[id].text.starts_with("banner motd"))
         );
     }
 
