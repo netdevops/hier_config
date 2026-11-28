@@ -323,6 +323,77 @@ a blanket API return-type promise; consult the
 [migration reference](../user/rust-core-changes.md#traversal-return-types)
 and current stubs for the supported iterator/collection contracts.
 
+### Pass 6: Storage Foundation and Native Criterion Harness
+`Tree` storage is now private to the core crate. Bindings, parser,
+remediation and platform code read nodes through accessors (`get`,
+`storage_len`) and update them through narrow setters. This keeps the
+child-index invariants in one module. On top of that boundary:
+
+- **Indexed child lookup**: `Children` keeps its text index in a
+  `foldhash`-hashed map. The index is maintained when children are inserted,
+  removed or reordered, and `get_at` gives positional access without
+  rebuilding the index.
+- **Arena reservation**: `Tree::reserve_nodes` sizes the arena before bulk
+  insertion. `shrink_node_storage` releases capacity only after a large
+  overestimate, so estimates that are close never cause a reallocation.
+- **Insertion primitives**: `add_parsed_child` (which rejects stale parents
+  and empty text) and `append_shared_child` (which appends without a
+  duplicate check and keeps the first indexed child) are building blocks for
+  later parser and copy work.
+
+Measured on an Apple M2 Max with CPython 3.15. Each figure is the median of
+three alternating fresh-process runs; each run takes the median of 25
+samples (5 for the 50k and `deepcopy` cases) after a warm-up call. The
+configs come from the generators in `tests/benchmarks/test_benchmarks.py`.
+Remediation inputs change 100 OSPF costs (10k) or 200 (50k).
+`future()`, `rollback_config` and the diff rows use 1,000 interfaces with 100
+changes. `rollback_config` builds a fresh `WorkflowRemediation` for each
+sample. The other workloads use the 10k-line tree.
+
+| Workload | v3.7.0 (ms) | v4.0 baseline (ms) | Pass 6 (ms) | vs v3.7.0 | vs v4.0 baseline |
+|---|---:|---:|---:|---:|---:|
+| `get_hconfig` IOS 1k | 7.79 | 0.30 | 0.24 | 32.3x | 1.25x |
+| `get_hconfig` IOS 10k | 65.92 | 2.12 | 1.59 | 41.6x | 1.34x |
+| `get_hconfig` IOS 50k | 421.55 | 10.15 | 7.52 | 56.0x | 1.35x |
+| `get_hconfig` IOS-XR 10k | 92.17 | 5.76 | 5.30 | 17.4x | 1.09x |
+| `config_to_get_to` 10k | 12.52 | 3.75 | 2.29 | 5.5x | 1.64x |
+| `config_to_get_to` 50k | 58.95 | 32.76 | 21.87 | 2.7x | 1.50x |
+| `future()` | 12.69 | 1.21 | 0.71 | 17.9x | 1.71x |
+| `rollback_config` | 120.36 | 6.82 | 4.63 | 26.0x | 1.47x |
+| `unified_diff()` | 4.70 | 0.35 | 0.17 | 27.4x | 2.05x |
+| `difference()` | 16.22 | 2.87 | 1.69 | 9.6x | 1.70x |
+| `copy.deepcopy()` | 182.76 | 0.15 | 0.10 | 1847.2x | 1.47x |
+| `str()` | 31.68 | 1.16 | 1.14 | 27.8x | 1.01x |
+| `dump()` | 17.71 | 3.87 | 3.90 | 4.5x | 0.99x |
+| `all_children_sorted()` | 2.13 | 0.42 | 0.41 | 5.2x | 1.01x |
+| `merge()` | 25.18 | 29.38 | 30.18 | 0.8x | 0.97x |
+
+Rendering, `dump()` and sorted traversal are bound by building CPython
+objects, so this pass leaves them unchanged. `merge()` is still slower than
+v3.7.0; making it faster is left for future work.
+
+#### Native benchmarks with Criterion
+
+`crates/hier_config_core/benches/workflows.rs` benchmarks the core crate
+directly, with no Python overhead:
+
+```bash
+cargo bench --locked -p hier_config_core --bench workflows
+```
+
+The benchmark groups cover:
+
+- parsing, including `fast_load_ios_10k`
+- tree operations on the 10k config: deep copy, `all_children_sorted`,
+  dump, rendering lines and `to_lines`, and merge
+- remediation, including the disjoint-500 and XR 10k cases
+- `future_1000_interfaces`, `future_flat_additions_4000` and
+  `rollback_1000_interfaces`
+- unified diff and difference
+
+`criterion` and `mimalloc` are dev-dependencies used only by this harness.
+The library and the wheels never link `mimalloc`.
+
 ---
 
 ## Performance Guardrails in CI

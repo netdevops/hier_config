@@ -26,7 +26,7 @@ pub fn to_netconf_xml(
     let root_node = single_root(remediation)?;
     let keys = resolve_list_keys(list_keys);
     let running_root = running.and_then(|tree| {
-        tree.get_child_by_text(tree.root, &remediation.arena[root_node].text)
+        tree.get_child_by_text(tree.root, &remediation[root_node].text)
             .map(|id| (tree, id))
     });
     let mut element = netconf_element(
@@ -50,19 +50,19 @@ fn netconf_element(
     running: RunningRef<'_>,
     list_keys: &[String],
 ) -> Result<Element, FormatError> {
-    let text = Arc::clone(&tree.arena[node_id].text);
+    let text = Arc::clone(&tree[node_id].text);
     if let Some(positive) = text.strip_prefix(negation_prefix) {
         return delete_element(positive, running, list_keys);
     }
     let (tag, payload) = split_text(&text);
     let mut element = Element::new(tag);
-    if tree.arena[node_id].children.is_empty() {
+    if tree[node_id].children.is_empty() {
         element.text = payload.map(xml_text);
         return Ok(element);
     }
-    for child_id in tree.arena[node_id].children.iter() {
-        let child_text = Arc::clone(&tree.arena[child_id].text);
-        let childless = tree.arena[child_id].children.is_empty();
+    for child_id in tree[node_id].children.iter() {
+        let child_text = Arc::clone(&tree[child_id].text);
+        let childless = tree[child_id].children.is_empty();
         if childless && let Some(name) = child_text.strip_prefix('@') {
             let (name, raw) = name.split_once(' ').unwrap_or((name, ""));
             element.set(name, xml_text(raw));
@@ -129,7 +129,7 @@ pub(crate) fn running_entry_key(
 ) -> Option<String> {
     let (tree, parent_id) = running_parent?;
     let entry_id = tree.get_child_by_text(parent_id, positive_text)?;
-    if tree.arena[entry_id].children.is_empty() {
+    if tree[entry_id].children.is_empty() {
         return None;
     }
     matching_list_key(tree, entry_id, raw_value, list_keys)

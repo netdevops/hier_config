@@ -93,7 +93,7 @@ impl PyHConfigChild {
         let base = slf.as_ref();
         let parent_id = {
             let tree = base.read_tree()?;
-            tree.arena.get(base.node_id).and_then(|n| n.parent)
+            tree.get(base.node_id).and_then(|n| n.parent)
         };
         if let Some(pid) = parent_id {
             if let Some(ref handle) = slf.parent_handle
@@ -264,10 +264,7 @@ impl PyHConfigChild {
     pub fn real_indent_level(slf: PyRef<'_, Self>) -> PyResult<i32> {
         let base = slf.as_ref();
         let tree = base.read_tree()?;
-        Ok(tree
-            .arena
-            .get(base.node_id)
-            .map_or(0, |n| n.real_indent_level))
+        Ok(tree.get(base.node_id).map_or(0, |n| n.real_indent_level))
     }
 
     #[setter]
@@ -277,9 +274,7 @@ impl PyHConfigChild {
     ) -> PyResult<()> {
         let base = slf.as_ref();
         let mut tree = base.write_tree()?;
-        if let Some(node) = tree.arena.get_mut(base.node_id) {
-            node.real_indent_level = val;
-        }
+        tree.set_real_indent_level(base.node_id, val);
         Ok(())
     }
 
@@ -288,7 +283,7 @@ impl PyHConfigChild {
     pub fn order_weight(slf: PyRef<'_, Self>) -> PyResult<i32> {
         let base = slf.as_ref();
         let tree = base.read_tree()?;
-        Ok(tree.arena.get(base.node_id).map_or(0, |n| n.order_weight))
+        Ok(tree.get(base.node_id).map_or(0, |n| n.order_weight))
     }
 
     #[setter]
@@ -298,9 +293,7 @@ impl PyHConfigChild {
     ) -> PyResult<()> {
         let base = slf.as_ref();
         let mut tree = base.write_tree()?;
-        if let Some(node) = tree.arena.get_mut(base.node_id) {
-            node.order_weight = val;
-        }
+        tree.set_node_order_weight(base.node_id, val);
         Ok(())
     }
 
@@ -309,10 +302,7 @@ impl PyHConfigChild {
     pub fn new_in_config(slf: PyRef<'_, Self>) -> PyResult<bool> {
         let base = slf.as_ref();
         let tree = base.read_tree()?;
-        Ok(tree
-            .arena
-            .get(base.node_id)
-            .is_some_and(|n| n.new_in_config))
+        Ok(tree.get(base.node_id).is_some_and(|n| n.new_in_config))
     }
 
     #[setter]
@@ -322,9 +312,7 @@ impl PyHConfigChild {
     ) -> PyResult<()> {
         let base = slf.as_ref();
         let mut tree = base.write_tree()?;
-        if let Some(node) = tree.arena.get_mut(base.node_id) {
-            node.new_in_config = val;
-        }
+        tree.set_new_in_config(base.node_id, val);
         Ok(())
     }
 
@@ -411,8 +399,7 @@ impl PyHConfigChild {
         let comments: Vec<String> = {
             let base = slf.as_ref();
             let tree = base.read_tree()?;
-            tree.arena
-                .get(base.node_id)
+            tree.get(base.node_id)
                 .map(|n| n.comments().iter().cloned().collect())
                 .unwrap_or_default()
         };
@@ -435,10 +422,7 @@ impl PyHConfigChild {
         let base = slf.as_ref();
         let (parent_id, child_id) = {
             let tree = base.read_tree()?;
-            (
-                tree.arena.get(base.node_id).and_then(|n| n.parent),
-                base.node_id,
-            )
+            (tree.get(base.node_id).and_then(|n| n.parent), base.node_id)
         };
         if parent_id.is_some() {
             let mut tree = base.write_tree()?;
@@ -595,7 +579,7 @@ impl PyHConfigChild {
             crate::base::parse_match_rule(py, equals, startswith, endswith, contains, re_search)?;
         let base = slf.as_ref();
         let tree = base.read_tree()?;
-        let text = tree.arena.get(base.node_id).map_or("", |n| n.text.as_ref());
+        let text = tree.get(base.node_id).map_or("", |n| n.text.as_ref());
         Ok(rule.is_match(text))
     }
 
@@ -755,7 +739,7 @@ impl PyHConfigChild {
     fn __repr__(slf: PyRef<'_, Self>) -> PyResult<String> {
         let base = slf.as_ref();
         let tree = base.read_tree()?;
-        if let Some(node) = tree.arena.get(base.node_id) {
+        if let Some(node) = tree.get(base.node_id) {
             let is_root_parent = node.parent == Some(tree.root);
             let parent_str = if is_root_parent {
                 "HConfig"
@@ -860,9 +844,9 @@ impl PyHConfigChild {
         for t in tags {
             t.hash(&mut hasher);
         }
-        if let Some(node) = tree.arena.get(base.node_id) {
+        if let Some(node) = tree.get(base.node_id) {
             for &c in node.children.as_slice() {
-                if let Some(c_node) = tree.arena.get(c) {
+                if let Some(c_node) = tree.get(c) {
                     c_node.text.hash(&mut hasher);
                 }
             }
@@ -886,9 +870,8 @@ impl PyHConfigChild {
             let tree = base.read_tree()?;
             let mut path = Vec::new();
             let mut current = base.node_id;
-            while let Some(parent) = tree.arena.get(current).and_then(|n| n.parent) {
+            while let Some(parent) = tree.get(current).and_then(|n| n.parent) {
                 let index = tree
-                    .arena
                     .get(parent)
                     .and_then(|n| n.children.index_of(current))
                     .ok_or_else(|| {
@@ -924,7 +907,6 @@ impl PyHConfigChild {
             let tree = base.read_tree()?;
             for index in path {
                 node_id = tree
-                    .arena
                     .get(node_id)
                     .and_then(|n| n.children.as_slice().get(index).copied())
                     .ok_or_else(|| {
@@ -959,12 +941,8 @@ impl PyHConfigChild {
         let other_base = other_child.as_ref();
         let my_tree = base.read_tree()?;
         let other_tree = other_base.read_tree()?;
-        let my_weight = my_tree
-            .arena
-            .get(base.node_id)
-            .map_or(0, |n| n.order_weight);
+        let my_weight = my_tree.get(base.node_id).map_or(0, |n| n.order_weight);
         let other_weight = other_tree
-            .arena
             .get(other_base.node_id)
             .map_or(0, |n| n.order_weight);
         op.matches(my_weight.cmp(&other_weight)).into_py_any(py)

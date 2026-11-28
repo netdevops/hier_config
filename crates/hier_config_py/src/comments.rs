@@ -42,7 +42,6 @@ impl PyNodeComments {
     pub(crate) fn snapshot(&self) -> PyResult<BTreeSet<String>> {
         let tree = self.tree.read_node(self.node_id)?;
         Ok(tree
-            .arena
             .get(self.node_id)
             .map(|node| node.comments().clone())
             .unwrap_or_default())
@@ -56,11 +55,10 @@ impl PyNodeComments {
 
     fn with_comments<R>(&self, f: impl FnOnce(&mut BTreeSet<String>) -> R) -> PyResult<R> {
         let mut tree = self.tree.write_node(self.node_id)?;
-        let node = tree
-            .arena
-            .get_mut(self.node_id)
+        let comments = tree
+            .comments_mut(self.node_id)
             .ok_or_else(|| PyValueError::new_err("configuration node has been deleted"))?;
-        Ok(f(node.comments_mut()))
+        Ok(f(comments))
     }
 
     /// Replaces the node's comments wholesale.
@@ -71,8 +69,8 @@ impl PyNodeComments {
     ) -> PyResult<()> {
         let mut guard = tree.tree.write_py()?;
         ensure_live(&guard, node_id)?;
-        if let Some(node) = guard.arena.get_mut(node_id) {
-            *node.comments_mut() = items;
+        if let Some(comments) = guard.comments_mut(node_id) {
+            *comments = items;
         }
         Ok(())
     }

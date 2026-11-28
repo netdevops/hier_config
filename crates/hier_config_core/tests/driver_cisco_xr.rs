@@ -17,10 +17,10 @@ group edge
 end-group
 ";
     let tree = Tree::from_str(Platform::CiscoXr, config_text).expect("parse failed");
-    let children: Vec<&str> = tree.arena[tree.root]
+    let children: Vec<&str> = tree[tree.root]
         .children
         .iter()
-        .map(|id| tree.arena[id].text.as_ref())
+        .map(|id| tree[id].text.as_ref())
         .collect();
 
     assert!(children.contains(&"hostname router1"));
@@ -314,10 +314,10 @@ telemetry model-driven
         .get_child_by_text(tree.root, "telemetry model-driven")
         .expect("telemetry not found");
 
-    let child_texts: Vec<&str> = tree.arena[telemetry]
+    let child_texts: Vec<&str> = tree[telemetry]
         .children
         .iter()
-        .map(|id| tree.arena[id].text.as_ref())
+        .map(|id| tree[id].text.as_ref())
         .collect();
 
     assert!(child_texts.contains(&"destination-group DEST-GROUP-1"));
