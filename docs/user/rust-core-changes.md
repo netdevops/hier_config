@@ -11,6 +11,19 @@ An alias commitment is not a promise that every undocumented helper or Python
 object protocol remains identical. This page lists the additional migration
 work required by the native implementation.
 
+## Copying and merge identity
+
+Stock configs merge and copy subtrees between distinct trees natively.
+`HConfig` subclass merge overrides and copies within one tree retain their
+existing dispatch. Metadata, source instance ids, duplicate handling and
+configuration order are preserved.
+
+Each node has its own mutable `instances` list; a list already read by Python
+is updated in place by subsequent merges. Equal frozen `Instance` records
+created by one subtree merge may share object identity. Compare their values,
+not `is`, when identifying records. Mutating one node's list does not change
+another node's list. Public signatures and dump/export shapes are unchanged.
+
 ## Installation and packaging
 
 The build backend is maturin. `Cargo.toml` supplies the package version.

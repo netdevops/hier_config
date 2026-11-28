@@ -10,7 +10,8 @@ optimisations, not an exhaustive list of remaining work. Subsequent parser
 changes found compatible native headroom; see the separately measured
 [parser layer](benchmarks.md#parser-layer-measurements),
 [Python loading layer](benchmarks.md#python-loading-layer-measurements) and
-[rules and remediation layer](benchmarks.md#rules-and-remediation-layer-measurements).
+[rules and remediation layer](benchmarks.md#rules-and-remediation-layer-measurements)
+and [copy/render layer](benchmarks.md#copy-and-rendering-layer-measurements).
 See `CHANGELOG.md` for
 history, [Architecture](architecture.md#core-tree-model) for data-layout
 invariants, and the [3.x → 4.0 migration guide](../user/rust-core-changes.md)
@@ -63,7 +64,7 @@ For calibration, `dump` is already **~2.2x faster than the fastest pure-Python e
 
 ## 1. Change `DumpLine` from a pydantic model to a `__slots__` class
 
-**Gain:** ~45% of `dump` — the largest absolute win available, and the **only** remaining lever on `dump`.
+**Gain:** the earlier profile estimated ~45% of Python object construction cost.
 **Cost:** a major version. Breaks every consumer relying on pydantic behaviour.
 **Status:** not taken in 4.0 because its decision gate (below) was never run. It now waits for 5.0.
 
@@ -78,7 +79,17 @@ The binding already bypasses pydantic's `__init__` entirely — `object.__new__`
 | plain `dict` per row | 0.668 ms |
 | **current Rust implementation** | **0.941 ms** |
 
-At ~246 ns per line against a measured floor of ~250 ns for constructing objects of this shape at all, **there is no Rust-side headroom left in `dump`.** A plain `__slots__` class carrying `depth`, `text`, `tags`, `comments`, `new_in_config` needs one allocation and no `__dict__`, which is where the ~45% comes from. Changing the class is the only thing that can move this number.
+The earlier ~246 ns per line estimate was close to its Python construction
+floor, not a lower bound on the whole operation. The copy/render layer retains
+the Pydantic models and serialized shape, but computes depths and recursive
+tags during one native walk. Its separately measured `dump()` takes 2.636 ms
+for 7,423 nodes versus 14.898 ms in v3.7.0. Object construction still dominates
+large dumps; remeasure the current layer before deciding whether a public model
+change is worth its compatibility cost.
+
+A plain `__slots__` class carrying `depth`, `text`, `tags`, `comments` and
+`new_in_config` would need one allocation and no `__dict__`. That remains an
+unimplemented, breaking proposal rather than a prerequisite for native gains.
 
 ### What it breaks
 

@@ -15,6 +15,57 @@ gains in CI.
 
 ---
 
+## Copy and rendering layer measurements
+
+These measurements include the preceding rules/remediation layer, not the final
+stack. Each value is the median of three fresh-process medians, with 20 timed
+calls per process after three warmups and garbage collection outside each call.
+Both versions used CPython 3.13.13 and Pydantic 2.13.5 on an Apple M2 Max. The
+v3 environment used hier-config 3.7.0 from PyPI; this layer's native extension
+was built with `maturin develop --release --locked` using Rust 1.98.1, without PGO.
+
+| Workload | Lines / nodes | v3.7.0 | Copy/render layer | Speedup |
+|---|---:|---:|---:|---:|
+| `copy.deepcopy()` | 8,431 / 7,423 | 112.341 ms | 0.057 ms | 1,978.1x |
+| Copy one interface subtree | 6 nodes | 0.070 ms | 0.019 ms | 3.7x |
+| Merge two configs | 2 x 8,431 / 7,423 | 40.761 ms | 4.889 ms | 8.3x |
+| Render lines | 8,431 / 7,423 | 4.403 ms | 0.178 ms | 24.7x |
+| Render lines with sectional exits | 8,431 / 7,423 | 24.275 ms | 0.245 ms | 99.2x |
+| `dump()` | 8,431 / 7,423 | 14.898 ms | 2.636 ms | 5.7x |
+| `dump_simple()` | 8,431 / 7,423 | 4.439 ms | 0.179 ms | 24.8x |
+| Sorted traversal handles | 8,431 / 7,423 | 1.910 ms | 0.137 ms | 13.9x |
+| `future()`, 5% changed | 8,431 / 7,423 | 11.242 ms | 0.278 ms | 40.4x |
+| `unified_diff()`, 5% changed | 8,431 / 7,423 | 4.902 ms | 0.100 ms | 49.0x |
+
+The IOS input is the default 1,000-interface generator in
+`tests/benchmarks/test_benchmarks.py`. Both versions produce 7,423 nodes.
+The second merge input and the future/diff target change `ip ospf cost` on
+50 interfaces. Inputs and the future delta are prepared before timing. Merge
+and subtree copy include construction of an empty destination; merge copies
+both sources and records their instances. Rendering materializes a tuple in
+both versions, using v3's `lines()` and v4's `to_lines()`. These synthetic
+timings are not production throughput guarantees.
+
+Cross-tree copies share unchanged text and accumulate merged branch tags
+bottom-up. Stock Python merge/copy paths use the native traversal, while
+subclass merge overrides and same-tree copy dispatch remain compatible.
+Equal frozen `Instance` records can share Python identity; mutable per-node
+instance lists remain independent and already-read lists remain live.
+Lines carry depth through one walk and reuse sectional-exit prefix matches.
+Dumps compute tag unions during their walk rather than traversing each branch
+again. Batched handles validate all node ids before any Python allocations.
+
+The unchanged performance assertions also pass:
+`uv run --no-sync pytest tests/benchmarks/test_benchmarks.py
+tests/benchmarks/test_perf_regression.py -m benchmark -v -s` (16 passed),
+including the original 1.1x fast-load assertion. An initial run concurrent
+with builds failed that relative assertion; an isolated rerun passed.
+Repeating the unchanged assertion 70 times passed 66/70 while gates were
+running concurrently, then 70/70 in isolation after the gates completed.
+No thresholds, skips, or xfails were changed.
+
+---
+
 ## Rules and remediation layer measurements
 
 These are measurements of the rules and remediation layer on top of the Python

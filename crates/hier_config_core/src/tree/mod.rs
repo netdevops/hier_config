@@ -457,6 +457,31 @@ impl Tree {
         self.add_validated_child(parent_id, text, indent, true, false)
     }
 
+    /// [`Tree::add_child`] for text already held in an `Arc`, which the new
+    /// node shares when it needs no trimming.
+    fn add_shared_text_child(
+        &mut self,
+        parent_id: NodeId,
+        text: &Arc<str>,
+        check_if_present: bool,
+        return_if_present: bool,
+    ) -> Result<NodeId, TreeError> {
+        let trimmed = self.validated_child_text(parent_id, text)?;
+        let shared = if trimmed.len() == text.len() {
+            Arc::clone(text)
+        } else {
+            Arc::from(trimmed)
+        };
+        let indent = self.child_indent(parent_id);
+        self.add_validated_child(
+            parent_id,
+            shared,
+            indent,
+            check_if_present,
+            return_if_present,
+        )
+    }
+
     /// Links a new child carrying `shared` under `parent_id`.
     ///
     /// Takes the text by value and moves it into the node, so the only extra
@@ -626,37 +651,101 @@ impl Tree {
             .arena
             .get(source_id)
             .ok_or(TreeError::NodeNotFound(source_id))?;
-        let new_id = self.add_child(parent_id, &src_node.text, true, merged)?;
-
-        let (order_weight, comments, is_leaf, tags, instances) = {
-            (
-                src_node.order_weight,
-                src_node.comments().clone(),
-                src_node.is_leaf(),
-                source_tree.tags(source_id),
-                if merged {
-                    vec![Instance {
-                        id: u64::from(source_id.index),
-                        comments: src_node.comments().clone(),
-                        tags: source_tree.tags(source_id),
-                    }]
-                } else {
-                    Vec::new()
-                },
-            )
+        // A merge instance records the recursive tag union; a leaf's union is
+        // its own tags, which `copy_node_from` reads directly.
+        let branch_tags = if merged && !source_tree.has_own_tags(source_id, src_node) {
+            source_tree.tags(source_id)
+        } else {
+            BTreeSet::new()
         };
+        self.copy_node_from(parent_id, source_tree, source_id, merged, branch_tags)
+    }
+
+    /// Whether `tags(node_id)` is the node's own tag set rather than a union
+    /// over its children.
+    fn has_own_tags(&self, node_id: NodeId, node: &Node) -> bool {
+        node.is_leaf() && node_id != self.root
+    }
+
+    /// Copies one node from `source_tree` under `parent_id`. A merged copy
+    /// records an instance whose tags are `branch_tags` for branches.
+    fn copy_node_from(
+        &mut self,
+        parent_id: NodeId,
+        source_tree: &Self,
+        source_id: NodeId,
+        merged: bool,
+        branch_tags: BTreeSet<String>,
+    ) -> Result<NodeId, TreeError> {
+        let src_node = source_tree
+            .arena
+            .get(source_id)
+            .ok_or(TreeError::NodeNotFound(source_id))?;
+        let new_id = self.add_shared_text_child(parent_id, &src_node.text, true, merged)?;
+        let own_tags = source_tree
+            .has_own_tags(source_id, src_node)
+            .then(|| src_node.tags());
+        let comments = src_node.comments();
 
         let target_node = &mut self.arena[new_id];
-        target_node.order_weight = order_weight;
-        target_node.comments_mut().extend(comments);
-        if merged {
-            target_node.instances_mut().extend(instances);
+        target_node.order_weight = src_node.order_weight;
+        // Empty writes would allocate an extras block for nothing; `Node`
+        // equality and serialisation treat both representations alike.
+        if !comments.is_empty() {
+            target_node.comments_mut().extend(comments.iter().cloned());
         }
-        if is_leaf {
-            target_node.tags_mut().extend(tags);
+        if merged {
+            target_node.instances_mut().push(Instance {
+                id: u64::from(source_id.index),
+                comments: comments.clone(),
+                tags: own_tags.map_or(branch_tags, BTreeSet::clone),
+            });
+        }
+        if let Some(tags) = own_tags
+            && !tags.is_empty()
+        {
+            target_node.tags_mut().extend(tags.iter().cloned());
         }
 
         Ok(new_id)
+    }
+
+    /// Merged deep copy that returns the copied subtree's tag union, so each
+    /// branch instance is filled from its children instead of rewalking them.
+    fn deep_copy_merged(
+        &mut self,
+        parent_id: NodeId,
+        source_tree: &Self,
+        source_id: NodeId,
+        on_copy: &mut impl FnMut(NodeId, NodeId),
+    ) -> Result<(NodeId, BTreeSet<String>), TreeError> {
+        let new_id =
+            self.copy_node_from(parent_id, source_tree, source_id, true, BTreeSet::new())?;
+        on_copy(new_id, source_id);
+        let src_node = &source_tree.arena[source_id];
+        if source_tree.has_own_tags(source_id, src_node) {
+            return Ok((new_id, src_node.tags().clone()));
+        }
+        let mut union = BTreeSet::new();
+        let mut result = Ok(());
+        for child_id in src_node.children.iter() {
+            match self.deep_copy_merged(new_id, source_tree, child_id, on_copy) {
+                Ok((_, tags)) if union.is_empty() => union = tags,
+                Ok((_, tags)) => union.extend(tags),
+                Err(error) => {
+                    // Keep the instance complete, as an eager union would be.
+                    union = source_tree.tags(source_id);
+                    result = Err(error);
+                    break;
+                }
+            }
+        }
+        if !union.is_empty()
+            && let Some(instance) = self.arena[new_id].instances_mut().last_mut()
+        {
+            instance.tags.clone_from(&union);
+        }
+        result.map(|()| (new_id, union))
     }
 
     /// Adds a shallow copy of a node that lives in the *same* tree.
@@ -726,9 +815,36 @@ impl Tree {
         source_id: NodeId,
         merged: bool,
     ) -> Result<NodeId, TreeError> {
-        let new_child = self.add_shallow_copy_of(parent_id, source_tree, source_id, merged)?;
+        self.add_deep_copy_of_with(parent_id, source_tree, source_id, merged, &mut |_, _| {})
+    }
+
+    /// [`Tree::add_deep_copy_of`] that reports every copied node as
+    /// `(new_id, source_id)` in preorder, immediately after it is copied.
+    ///
+    /// Nodes copied before an error are still reported, so callers can keep
+    /// side tables in step with a partially completed copy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TreeError`] under the same conditions as [`Tree::add_deep_copy_of`].
+    pub fn add_deep_copy_of_with(
+        &mut self,
+        parent_id: NodeId,
+        source_tree: &Self,
+        source_id: NodeId,
+        merged: bool,
+        on_copy: &mut impl FnMut(NodeId, NodeId),
+    ) -> Result<NodeId, TreeError> {
+        if merged {
+            return self
+                .deep_copy_merged(parent_id, source_tree, source_id, on_copy)
+                .map(|(new_child, _)| new_child);
+        }
+        let new_child =
+            self.copy_node_from(parent_id, source_tree, source_id, false, BTreeSet::new())?;
+        on_copy(new_child, source_id);
         for child_id in source_tree.arena[source_id].children.iter() {
-            self.add_deep_copy_of(new_child, source_tree, child_id, merged)?;
+            self.add_deep_copy_of_with(new_child, source_tree, child_id, false, on_copy)?;
         }
         Ok(new_child)
     }
@@ -1716,31 +1832,103 @@ impl Tree {
 
     /// Generates rendered configuration lines.
     pub fn lines(&self, node_id: NodeId, sectional_exiting: bool) -> Vec<String> {
-        let mut out = Vec::new();
-        self.collect_lines(node_id, sectional_exiting, &mut out);
+        if !self.arena.contains(node_id) {
+            // A stale id renders as one empty line, as `cisco_style_text` does.
+            return vec![String::new()];
+        }
+        let mut out = Vec::with_capacity(self.traversal_size_hint(node_id) + 1);
+        let depth = self.depth(node_id);
+        let exits = match self.arena[node_id].parent {
+            Some(parent_id) if sectional_exiting => self.exit_rule_candidates(parent_id, depth),
+            _ => ExitCandidates::Bits(0),
+        };
+        if sectional_exiting {
+            self.collect_lines::<true>(node_id, depth, exits, &mut out);
+        } else {
+            self.collect_lines::<false>(node_id, depth, exits, &mut out);
+        }
         out
     }
 
-    fn collect_lines(&self, node_id: NodeId, sectional_exiting: bool, out: &mut Vec<String>) {
-        if node_id != self.root {
-            out.push(self.cisco_style_text(node_id, TextStyle::WithoutComments, None));
+    /// Sectional-exit rules that could match a child of `parent_id` at
+    /// `child_depth`.
+    ///
+    /// A rule matches only nodes as deep as it has match rules, and every match
+    /// rule except the last one is decided by the shared parent lineage. Resolving
+    /// that prefix once per parent leaves each child to test only its own text
+    /// against the last rule, instead of re-walking its ancestors for every rule.
+    fn exit_rule_candidates(&self, parent_id: NodeId, child_depth: usize) -> ExitCandidates {
+        let rules = &self.driver.rules.sectional_exiting;
+        if rules.len() > u64::BITS as usize {
+            return ExitCandidates::Unindexed;
+        }
+        let mut bits = 0u64;
+        for (index, rule) in rules.iter().enumerate() {
+            if let Some((_, prefix)) = rule.match_rules.split_last()
+                && rule.match_rules.len() == child_depth
+                && self.is_lineage_match(parent_id, prefix)
+            {
+                bits |= 1 << index;
+            }
+        }
+        ExitCandidates::Bits(bits)
+    }
+
+    /// Renders `node_id` and its subtree, carrying `depth` down the walk so no
+    /// line re-walks its ancestors.
+    fn collect_lines<const SECTIONAL_EXITING: bool>(
+        &self,
+        node_id: NodeId,
+        depth: usize,
+        exits: ExitCandidates,
+        out: &mut Vec<String>,
+    ) {
+        let node = &self.arena[node_id];
+        let is_root = node_id == self.root;
+        let indentation = self.driver.rules.indentation;
+        if !is_root {
+            out.push(indented(indentation * depth.saturating_sub(1), &node.text));
         }
 
-        for child_id in self.sorted_children(node_id) {
-            self.collect_lines(child_id, sectional_exiting, out);
+        let children = node.children.as_slice();
+        let child_exits = if SECTIONAL_EXITING && !children.is_empty() {
+            self.exit_rule_candidates(node_id, depth + 1)
+        } else {
+            ExitCandidates::Bits(0)
+        };
+        if self.children_already_ordered(children) {
+            for &child_id in children {
+                self.collect_lines::<SECTIONAL_EXITING>(child_id, depth + 1, child_exits, out);
+            }
+        } else {
+            for child_id in self.sorted_children(node_id) {
+                self.collect_lines::<SECTIONAL_EXITING>(child_id, depth + 1, child_exits, out);
+            }
         }
 
-        if node_id != self.root
-            && sectional_exiting
-            && let Some(exit_text) = self.sectional_exit(node_id)
-        {
-            let depth = if self.sectional_exit_text_parent_level(node_id) {
-                self.depth(node_id).saturating_sub(1)
+        if is_root || !SECTIONAL_EXITING {
+            return;
+        }
+        let has_children = !children.is_empty();
+        let exit = match exits {
+            ExitCandidates::Bits(bits) => {
+                self.driver
+                    .sectional_exit_line_where(has_children, |index, rules| {
+                        bits & (1 << index) != 0
+                            && rules.last().is_some_and(|rule| rule.is_match(&node.text))
+                    })
+            }
+            ExitCandidates::Unindexed => self
+                .driver
+                .sectional_exit_line(has_children, |rules| self.is_lineage_match(node_id, rules)),
+        };
+        if let Some((exit_text, parent_level)) = exit {
+            let exit_depth = if parent_level {
+                depth.saturating_sub(1)
             } else {
-                self.depth(node_id)
+                depth
             };
-            let indent = " ".repeat(self.driver.rules.indentation * depth);
-            out.push(format!("{indent}{exit_text}"));
+            out.push(indented(indentation * exit_depth, exit_text));
         }
     }
 
@@ -1841,22 +2029,50 @@ impl Tree {
 
     /// Serializes configuration tree to `Dump`.
     pub fn dump(&self) -> Dump {
-        let lines = self
-            .all_children_sorted(self.root)
-            .into_iter()
-            .map(|id| {
-                let node = &self.arena[id];
-                DumpLine {
-                    depth: self.depth(id),
-                    text: node.text.to_string(),
-                    tags: self.tags(id),
-                    comments: node.comments().clone(),
-                    new_in_config: node.new_in_config,
-                }
-            })
-            .collect();
-
+        let mut lines = Vec::with_capacity(self.arena.len());
+        self.dump_children(self.root, 1, &mut lines);
         Dump { lines }
+    }
+
+    /// Appends the sorted subtree below `node_id` to `out` in pre-order and
+    /// returns the union of its leaf tags, so each node's tags are computed
+    /// once from its children instead of by a fresh walk per node.
+    fn dump_children(
+        &self,
+        node_id: NodeId,
+        depth: usize,
+        out: &mut Vec<DumpLine>,
+    ) -> BTreeSet<String> {
+        let mut union = BTreeSet::new();
+        let children = self.arena[node_id].children.as_slice();
+        let sorted;
+        let ordered = if self.children_already_ordered(children) {
+            children
+        } else {
+            sorted = self.sorted_children(node_id);
+            &sorted
+        };
+        for &child_id in ordered {
+            let node = &self.arena[child_id];
+            let index = out.len();
+            out.push(DumpLine {
+                depth,
+                text: String::from(&*node.text),
+                tags: BTreeSet::new(),
+                comments: node.comments().clone(),
+                new_in_config: node.new_in_config,
+            });
+            let tags = if node.is_leaf() {
+                node.tags().clone()
+            } else {
+                self.dump_children(child_id, depth + 1, out)
+            };
+            if !tags.is_empty() {
+                union.extend(tags.iter().cloned());
+                out[index].tags = tags;
+            }
+        }
+        union
     }
 
     /// Reconstructs the tree structure from a [`Dump`].
@@ -1955,6 +2171,12 @@ impl Tree {
             .zip(sorted_b)
             .all(|(ca, cb)| self.node_eq(ca, other_tree, cb))
     }
+}
+
+#[derive(Clone, Copy)]
+enum ExitCandidates {
+    Bits(u64),
+    Unindexed,
 }
 
 /// Pre-order depth-first iterator over descendant [`NodeId`]s in insertion order.
@@ -2059,6 +2281,13 @@ impl Iterator for DescendantsSorted<'_> {
     fn size_hint(&self) -> (usize, Option<usize>) {
         (0, Some(self.tree.arena.len()))
     }
+}
+
+fn indented(width: usize, text: &str) -> String {
+    let mut line = String::with_capacity(width + text.len());
+    line.extend(std::iter::repeat_n(' ', width));
+    line.push_str(text);
+    line
 }
 
 #[cfg(test)]
