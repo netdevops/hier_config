@@ -17,10 +17,10 @@ group edge
 end-group
 ";
     let tree = Tree::from_str(Platform::CiscoXr, config_text).expect("parse failed");
-    let children: Vec<&str> = tree.arena[tree.root]
+    let children: Vec<&str> = tree[tree.root]
         .children
         .iter()
-        .map(|id| tree.arena[id].text.as_ref())
+        .map(|id| tree[id].text.as_ref())
         .collect();
 
     assert!(children.contains(&"hostname router1"));
@@ -314,14 +314,106 @@ telemetry model-driven
         .get_child_by_text(tree.root, "telemetry model-driven")
         .expect("telemetry not found");
 
-    let child_texts: Vec<&str> = tree.arena[telemetry]
+    let child_texts: Vec<&str> = tree[telemetry]
         .children
         .iter()
-        .map(|id| tree.arena[id].text.as_ref())
+        .map(|id| tree[id].text.as_ref())
         .collect();
 
     assert!(child_texts.contains(&"destination-group DEST-GROUP-1"));
     assert!(child_texts.contains(&"destination-group DEST-GROUP-2"));
     assert!(child_texts.contains(&"sensor-group SENSOR-1"));
     assert!(child_texts.contains(&"sensor-group SENSOR-2"));
+}
+
+/// The comment fixup as first written, kept to pin the optimized one.
+fn reference_fixup_xr_comments(tree: &mut Tree) {
+    let all_parents = std::iter::once(tree.root)
+        .chain(tree.all_children(tree.root))
+        .collect::<Vec<_>>();
+    for parent_id in all_parents {
+        if tree.get(parent_id).is_none() {
+            continue;
+        }
+        let siblings = tree[parent_id].children.as_slice().to_vec();
+        let mut comment_buffer = Vec::new();
+        for sibling_id in siblings {
+            if tree.get(sibling_id).is_none() {
+                continue;
+            }
+            let text = &tree[sibling_id].text;
+            if text.starts_with('!') {
+                let comment_text = text.strip_prefix('!').unwrap_or(text).trim_start();
+                if !comment_text.is_empty() {
+                    comment_buffer.push(comment_text.to_string());
+                }
+                tree.delete_child(sibling_id);
+            } else if !comment_buffer.is_empty() {
+                for comment in &comment_buffer {
+                    tree.comments_mut(sibling_id)
+                        .unwrap()
+                        .insert(comment.clone());
+                }
+                comment_buffer.clear();
+            }
+        }
+    }
+}
+
+#[test]
+fn fixup_xr_comments_skips_a_repeated_comment_handle_after_deletion() {
+    use hier_config_core::platforms::cisco_xr::fixup_xr_comments;
+
+    let mut tree = Tree::for_platform(Platform::CiscoXr);
+    let root = tree.root;
+    let children = tree
+        .add_children(
+            root,
+            &["! attached comment", "placeholder", "hostname edge"],
+        )
+        .unwrap();
+    let comment = children[0];
+    let hostname = children[2];
+    tree.set_child_at(root, 1, comment).unwrap();
+
+    fixup_xr_comments(&mut tree);
+
+    assert!(tree.get(comment).is_none());
+    assert_eq!(tree[root].children.as_slice(), [hostname]);
+    assert_eq!(
+        tree[hostname].comments(),
+        &std::collections::BTreeSet::from(["attached comment".to_owned()])
+    );
+}
+
+#[test]
+fn fixup_xr_comments_matches_the_reference_implementation() {
+    use hier_config_core::platforms::cisco_xr::fixup_xr_comments;
+    let mut tree = Tree::new(hier_config_core::Driver::for_platform(Platform::CiscoXr));
+    let root = tree.root;
+    let add = |target: &mut Tree, parent, text: &str| {
+        target.add_child(parent, text, true, false).unwrap()
+    };
+    add(&mut tree, root, "!! IOS XR Configuration 7.3");
+    add(&mut tree, root, "! first");
+    add(&mut tree, root, "!");
+    let host = add(&mut tree, root, "hostname r1");
+    let section = add(&mut tree, root, "router bgp 1");
+    add(&mut tree, section, "! nested one");
+    add(&mut tree, section, "! nested two");
+    let neighbor = add(&mut tree, section, "neighbor 10.0.0.1");
+    add(&mut tree, neighbor, "! deep");
+    add(&mut tree, neighbor, "remote-as 2");
+    add(&mut tree, neighbor, "! trailing, no sibling after");
+    let commented = add(&mut tree, root, "! has children");
+    add(&mut tree, commented, "! inside a deleted comment");
+    add(&mut tree, commented, "child");
+    add(&mut tree, root, "interface Gi0");
+    add(&mut tree, root, "! last");
+    let mut reference = tree.clone();
+    fixup_xr_comments(&mut tree);
+    reference_fixup_xr_comments(&mut reference);
+    assert_eq!(tree.dump(), reference.dump());
+    assert_eq!(tree.dump_simple(false), reference.dump_simple(false));
+    assert!(tree[host].comments().contains("! IOS XR Configuration 7.3"));
 }

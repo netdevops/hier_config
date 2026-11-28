@@ -50,10 +50,10 @@ interface 1/1/1
     let intf_id = tree
         .get_child_by_text(tree.root, "interface 1/1/1")
         .expect("interface not found");
-    let children: Vec<&str> = tree.arena[intf_id]
+    let children: Vec<&str> = tree[intf_id]
         .children
         .iter()
-        .map(|id| tree.arena[id].text.as_ref())
+        .map(|id| tree[id].text.as_ref())
         .collect();
     assert_eq!(children, vec!["vlan trunk allowed ,"]);
 }

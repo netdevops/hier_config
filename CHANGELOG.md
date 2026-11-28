@@ -9,6 +9,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A Criterion benchmark harness for core workflows: `cargo bench -p hier_config_core --bench workflows`. `criterion` and `mimalloc` are dev-dependencies only.
+
+### Changed
+
+- Copy cross-tree subtrees and merge stock configs natively, sharing unchanged
+  text and computing recursive merge tags bottom-up. Render lines and dumps
+  without repeated ancestor/tag walks, and materialize traversal handles in
+  batches. Python signatures and dump shapes are unchanged; equal frozen
+  `Instance` records may share identity, while each node retains its own mutable
+  instance list. Subclass merge dispatch and same-tree copies remain supported.
+  See `docs/dev/benchmarks.md` for this layer's measurements against v3.7.0.
+- Speed up rule handling and remediation. Python driver rules are now
+  re-synced only when their content changes, and derived trees share the
+  synced rules. Compiled match regexes and lineage lookups are reused.
+  Remediation and diffs use positional matching and build deltas
+  incrementally. The duplicate Python pass that split VLAN lists on
+  ARUBA_AOSCX and CISCO_IOS was removed, because the core already performs
+  it. Tuples of exact `str` lines skip the general per-item type check.
+  Python signatures and custom-driver contracts are unchanged. See
+  `docs/dev/benchmarks.md` for measurements against v3.7.0.
+- Reduce Python loading overhead by passing built-in inputs to the native
+  fast loader and parsing workflow inputs concurrently. String splitting,
+  subclass iteration and running-config error precedence remain compatible.
+- Reduce parser overhead with fused line scanning, cached prepared substitutions,
+  bounded arena reservation, and a conservative prefilter for matching-only
+  backtracking regexes. A prefilter-proven nonmatch can now avoid an error that
+  previously hit the backtracking limit; possible matches still report limit
+  failures. Python signatures are unchanged. See `docs/dev/benchmarks.md` for
+  measurements against v3.7.0.
+- Faster parsing, remediation, `future()`, rollback and diffs. The 4.0 Python API is unchanged. Speedups over 4.0.0 are 1.1-2.0x, measured in `docs/dev/benchmarks.md`. Tree storage is now private to the core crate. Child lookup uses a `foldhash`-indexed map, and the arena reserves capacity before bulk inserts.
+
 ### Fixed
 
 - The v4 docs now match the 4.0.0 release. `all_children()` keeps its name, and `descendants()` does not exist. Install v4 without `--pre`, or pin `'hier-config<4'` to stay on v3. (#318)
