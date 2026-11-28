@@ -1,7 +1,11 @@
 import pytest
 
 from hier_config import HConfig, RemediationPlugin, WorkflowRemediation
-from hier_config.exceptions import DuplicateChildError, IncompatibleDriverError
+from hier_config.exceptions import (
+    DuplicateChildError,
+    IncompatibleDriverError,
+    InvalidConfigError,
+)
 from hier_config.models import Platform, TagRule
 
 
@@ -45,6 +49,31 @@ def test_from_strings_matches_separate_loads() -> None:
         workflow.generated_config.dump_simple()
         == HConfig.from_text(Platform.CISCO_IOS, intended).dump_simple()
     )
+
+
+def test_from_strings_reports_the_running_config_error_first() -> None:
+    running = "banner motd ^\nnever closed\n"
+    generated = "banner motd #\nnever closed\n"
+    with pytest.raises(InvalidConfigError, match=r'"banner motd \^"'):
+        WorkflowRemediation.from_strings(Platform.CISCO_IOS, running, generated)
+    with pytest.raises(InvalidConfigError, match='"banner motd #"'):
+        WorkflowRemediation.from_strings(Platform.CISCO_IOS, "hostname r1\n", generated)
+
+
+def test_from_strings_matches_separate_parses() -> None:
+    running_text = "hostname r1\nspanning-tree mode rapid-pvst\n"
+    intended_text = "hostname r1\n"
+    workflow = WorkflowRemediation.from_strings(
+        Platform.CISCO_IOS, running_text, intended_text
+    )
+    running = HConfig.from_text(Platform.CISCO_IOS, running_text)
+    intended = HConfig.from_text(Platform.CISCO_IOS, intended_text)
+    assert (
+        workflow.remediation_config.dump_simple()
+        == running.config_to_get_to(intended).dump_simple()
+    )
+    assert workflow.running_config.dump() == running.dump()
+    assert workflow.generated_config.dump() == intended.dump()
 
 
 def test_apply_tags(

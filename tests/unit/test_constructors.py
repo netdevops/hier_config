@@ -514,6 +514,42 @@ def test_dump_round_trip_is_idempotent_for_collapsed_vlan_list() -> None:
     assert tuple(child.text for child in again.all_children()) == original
 
 
+_SPLITLINES_TEXT = (
+    "hostname a\rinterface b\u2028 description c\x0bntp server d\x85"
+    "vlan e\r\n name f\x0cvlan g\x1c\x1d\x1e\u2029snmp h\n"
+)
+
+
+def test_from_lines_str_splits_on_every_str_splitlines_boundary() -> None:
+    """A str given to from_lines splits exactly as ``str.splitlines()`` does."""
+    from_str = HConfig.from_lines(Platform.CISCO_IOS, _SPLITLINES_TEXT)
+    from_list = HConfig.from_lines(Platform.CISCO_IOS, _SPLITLINES_TEXT.splitlines())
+    assert from_str.dump_simple() == from_list.dump_simple()
+    assert from_str.get_child(equals="vlan e") is not None
+
+
+def test_from_lines_str_subclass_is_not_converted_with_str() -> None:
+    """A str subclass's ``__str__()`` override does not replace its text."""
+
+    class _CustomString(str):  # ruff: ignore[subclass-builtin] - the subclass is the input under test
+        __slots__ = ()
+
+        def __str__(self) -> str:
+            return "hostname converted"
+
+    config = HConfig.from_lines(Platform.CISCO_IOS, _CustomString("hostname original"))
+
+    assert config.to_lines() == ("hostname original",)
+
+
+def test_from_lines_rejects_non_str_tuple_items() -> None:
+    """Tuple items, which are borrowed rather than copied, must also be str."""
+    # Deliberately mistyped input, as an untyped caller could pass.
+    lines = cast("tuple[str, ...]", ("hostname r1", 3))
+    with pytest.raises(TypeError, match="'int' object cannot be cast as 'str'"):
+        HConfig.from_lines(Platform.CISCO_IOS, lines)
+
+
 def test_native_fast_loader_splits_python_line_boundaries() -> None:
     text = "hostname a\rinterface b\u2028 description c\x0bntp server d\x85vlan e\r\n name f"
     expected = HConfig.from_lines(Platform.CISCO_IOS, text.splitlines())

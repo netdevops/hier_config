@@ -79,9 +79,16 @@ wheels). Its statistics come from the same full run:
 
 The existing tuple-loader 1.1x assertion remains unchanged, as do all other
 existing thresholds, skips and xfails. The new string comparison also uses 1.1x.
-At sub-millisecond scale the tuple assertion is timing-sensitive: one earlier
-full run failed it (0.000471 s fast against 0.000393 s full), and 18 of 20
-isolated reruns passed before the three green full runs above.
+At sub-millisecond scale the tuple assertion is timing-sensitive. Exact `str`
+tuple items now read CPython's cached UTF-8 buffer through one audited FFI call
+instead of PyO3's checked extraction; subclasses and invalid items keep the
+standard extraction and error text. Over 400 alternating pairs, the
+tuple/text ratio fell from about 1.08-1.10 to 1.055 (best) and 1.057 (median).
+The remaining gap is per-item abi3 tuple access: core loading of the borrowed
+lines is already faster than loading the text (379 against 396 us). With the
+host's load average at 4-6, two runs of 70 isolated repeats passed 68/70 and
+66/70; the full suite passed 31/31. Because the true ratio is within about 4%
+of the 1.1x bound, best-of-three noise on a busy host can still fail it.
 
 The final layer also makes `convert_to_set_commands` borrow section names from
 the input instead of allocating an owned `String` per section. Output is

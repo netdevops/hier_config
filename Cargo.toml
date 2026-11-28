@@ -16,7 +16,7 @@ repository = "https://github.com/netdevops/hier_config"
 # line so that `cargo build`, rust-analyzer, and local dev builds all agree with CI.
 # Group entries need `priority = -1` so the individual `allow`s below can override them.
 [workspace.lints.rust]
-unsafe_code = "deny"                      # `forbid` in core; py needs one audited FFI call
+unsafe_code = "deny"                      # `forbid` in core; py allows audited FFI calls
 unreachable_pub = "deny"
 unused_qualifications = "deny"
 missing_debug_implementations = "deny"

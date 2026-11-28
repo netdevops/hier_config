@@ -164,6 +164,37 @@ fn generic_setattr(
     }
 }
 
+/// Borrows the UTF-8 text of a tuple item for `_load_fast_native`.
+///
+/// Exact `str` items read `CPython`'s cached UTF-8 buffer directly. The safe
+/// `&str` extraction also performs a type-flags query per item, which made the
+/// tuple path measurably slower than loading the same text. Subclasses and
+/// non-`str` items keep the standard extraction, so their behavior and error
+/// messages are unchanged.
+#[allow(unsafe_code)]
+fn borrowed_utf8<'a>(item: Borrowed<'a, '_, PyAny>) -> PyResult<&'a str> {
+    if !item.is_exact_instance_of::<PyString>() {
+        return item.extract::<&str>();
+    }
+    let mut size: pyo3::ffi::Py_ssize_t = 0;
+    // SAFETY: `item` is a live exact `str` borrowed from a tuple that outlives
+    // `'a`, and the GIL is held for the call. A null return means CPython has set
+    // the error indicator (for example, for lone surrogates), which becomes a
+    // `PyErr`, matching PyO3's own extraction.
+    let data = unsafe { pyo3::ffi::PyUnicode_AsUTF8AndSize(item.as_ptr(), &raw mut size) };
+    if data.is_null() {
+        return Err(PyErr::fetch(item.py()));
+    }
+    let len = usize::try_from(size).unwrap_or_default();
+    // SAFETY: On success CPython returns `size` bytes of valid UTF-8 cached on
+    // the immutable `str` object, which the tuple keeps alive for `'a`.
+    Ok(
+        unsafe {
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(data.cast::<u8>(), len))
+        },
+    )
+}
+
 /// Allocates an uninitialised instance of `ty`, equivalent to `object.__new__(ty)`.
 ///
 /// `dump()` mints one model per configuration line, and routing each allocation
@@ -484,25 +515,11 @@ impl PyHConfig {
 
         // Tuple items cannot change while the tuple is alive, even without the GIL.
         if let Ok(tuple) = lines.cast::<PyTuple>() {
-            // Exact `str` items, by far the common case, need only a type-pointer
-            // comparison; the general extraction also accepts `str` subclasses.
-            let len = tuple.len();
-            let mut exact = Vec::with_capacity(len);
+            // One in-order pass, so the first invalid item still raises; `&str`
+            // extraction accepts exact `str` items and subclasses alike.
+            let mut borrowed = Vec::with_capacity(tuple.len());
             for item in tuple.iter_borrowed() {
-                let Ok(item) = item.cast_exact::<PyString>() else {
-                    break;
-                };
-                exact.push(item);
-            }
-            let mut borrowed = Vec::with_capacity(len);
-            if exact.len() == len {
-                for item in &exact {
-                    borrowed.push(item.to_str()?);
-                }
-            } else {
-                for item in tuple.iter_borrowed() {
-                    borrowed.push(item.extract::<&str>()?);
-                }
+                borrowed.push(borrowed_utf8(item)?);
             }
             return py.detach(move || {
                 let mut tree = shared.tree.write_py()?;

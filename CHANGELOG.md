@@ -12,7 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Coverage-completion tests for native formats, tree guards, Unicode, views,
-  and Python boundary contracts, plus a coverage-gaps report.
+  and Python boundary contracts, plus a coverage-gaps report. Restored
+  reference assertions cover banner error precedence, `from_strings` dump and
+  remediation parity, `splitlines` boundaries, `str`-subclass overrides,
+  per-platform driver deserialization, and copy/duplicate arena guards.
 - Final-stack string-load, future/rollback/scaling, render/dump, comparison and
   merge benchmarks, with measured release-build results.
 - A Criterion benchmark harness for core workflows: `cargo bench -p hier_config_core --bench workflows`. `criterion` and `mimalloc` are dev-dependencies only.
@@ -24,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while preserving structured-format output and error contracts.
 - Borrow section names while converting hierarchical configs to set
   commands, avoiding a `String` allocation per section with unchanged output.
+- Read exact `str` tuple items in the native fast loader from CPython's cached
+  UTF-8 buffer, narrowing the tuple/text load gap; subclasses and invalid items
+  keep the previous extraction and error messages.
 - Restore `pytest-benchmark` as a development-only dependency for the
   plugin-based benchmarks in `tests/benchmarks/test_perf_benchmark.py`.
 - Copy cross-tree subtrees and merge stock configs natively, sharing unchanged

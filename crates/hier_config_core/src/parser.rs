@@ -1932,6 +1932,16 @@ mod tests {
     }
 
     #[test]
+    fn for_platform_matches_a_fresh_deserialisation() {
+        for platform in Platform::ALL {
+            assert_eq!(
+                Driver::for_platform(platform),
+                Driver::deserialize_for_platform(platform)
+            );
+        }
+    }
+
+    #[test]
     fn per_line_subs_match_a_sequential_pass_for_every_platform() {
         for platform in Platform::ALL {
             let rules = Driver::for_platform(platform).rules.per_line_sub;
