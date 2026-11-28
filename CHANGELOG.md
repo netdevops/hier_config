@@ -35,7 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the Python binding now contains no `unsafe` code. `dump()` builds models
   through Pydantic's slot descriptors in batched C-level passes and skips the
   recursive tag union when no dumped node is tagged. Dump output and equality
-  are unchanged, and the existing 0.53-unit dump ceiling still passes.
+  are unchanged. Safe `dump()` measured 0.633 calibration units on the Linux
+  CI runner, above the 0.53 ceiling set for the removed unsafe helpers, so the
+  dump ceiling is deliberately raised to 0.70: keeping no `unsafe` code was
+  chosen over the faster unsafe construction path.
 - Restore `pytest-benchmark` as a development-only dependency for the
   plugin-based benchmarks in `tests/benchmarks/test_perf_benchmark.py`.
 - Copy cross-tree subtrees and merge stock configs natively, sharing unchanged
