@@ -27,9 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while preserving structured-format output and error contracts.
 - Borrow section names while converting hierarchical configs to set
   commands, avoiding a `String` allocation per section with unchanged output.
-- Read exact `str` tuple items in the native fast loader from CPython's cached
-  UTF-8 buffer, narrowing the tuple/text load gap; subclasses and invalid items
-  keep the previous extraction and error messages.
+- Restore safe PyO3 `cast_exact` / `to_str` tuple loading: the experimental
+  unsafe UTF-8 fast path was rejected. Subclasses and invalid items keep their
+  extraction and error messages; the smaller fast-load margin is an accepted
+  benchmark repeatability caveat, with the 1.1x assertion unchanged.
 - Restore `pytest-benchmark` as a development-only dependency for the
   plugin-based benchmarks in `tests/benchmarks/test_perf_benchmark.py`.
 - Copy cross-tree subtrees and merge stock configs natively, sharing unchanged

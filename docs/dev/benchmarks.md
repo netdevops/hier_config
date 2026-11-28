@@ -29,8 +29,9 @@ cargo +1.98.1 bench --locked --package hier_config_core --bench workflows --no-r
 ```
 
 All 31 Python benchmarks, including the six plugin-based
-`test_perf_benchmark.py` cases, passed in three consecutive full runs; the
-Criterion harness compiled. Ordinary times
+`test_perf_benchmark.py` cases, passed in the final safe-loader run; the
+Criterion harness compiled previously. The tables below retain the earlier
+final-stack measurements. Ordinary times
 are best-of-three, string-loader pairs alternate 30 samples, and scaling uses
 seven samples. Calibrated tests use their existing three rounds of nine samples.
 Numbers below retain the printed precision. They are not production throughput
@@ -79,16 +80,29 @@ wheels). Its statistics come from the same full run:
 
 The existing tuple-loader 1.1x assertion remains unchanged, as do all other
 existing thresholds, skips and xfails. The new string comparison also uses 1.1x.
-At sub-millisecond scale the tuple assertion is timing-sensitive. Exact `str`
-tuple items now read CPython's cached UTF-8 buffer through one audited FFI call
-instead of PyO3's checked extraction; subclasses and invalid items keep the
-standard extraction and error text. Over 400 alternating pairs, the
-tuple/text ratio fell from about 1.08-1.10 to 1.055 (best) and 1.057 (median).
-The remaining gap is per-item abi3 tuple access: core loading of the borrowed
-lines is already faster than loading the text (379 against 396 us). With the
-host's load average at 4-6, two runs of 70 isolated repeats passed 68/70 and
-66/70; the full suite passed 31/31. Because the true ratio is within about 4%
-of the 1.1x bound, best-of-three noise on a busy host can still fail it.
+At sub-millisecond scale the tuple assertion is timing-sensitive. The
+experimental unsafe `PyUnicode_AsUTF8AndSize` / `borrowed_utf8` fast path was
+rejected; tuple loading again uses safe PyO3 `cast_exact` / `to_str` with the
+subclass fallback. Surrogate, subclass and invalid-item error assertions still
+pass. Inherited copy/render FFI helpers are unchanged.
+
+The smaller fast-load margin and intermittent benchmark failures are an
+accepted, documented caveat, not an open blocker or a claim of repeatability.
+After all local gates completed, 70 fresh-process isolated repeats passed
+64/70 at one-minute host load averages of 21.29-28.31 (the shared host was not
+idle). The six failures were retained, not retried away. A subsequent full
+suite passed 31/31. Four hundred alternating pairs on the same 8,431-line IOS
+input measured:
+
+| Safe-loader workload | Best | Median |
+|---|---:|---:|
+| `HConfig.from_text` | 364.375 us | 371.521 us |
+| `HConfig.from_lines(tuple)` | 394.208 us | 401.209 us |
+| Tuple/text elapsed ratio | 1.08187 | 1.07991 |
+
+Paired-sample host load was 17.10 / 21.29 / 15.74 (one/five/fifteen minutes).
+The ratio is close to the unchanged 1.1x bound; these measurements do not
+establish reliable passes on an idle host.
 
 The final layer also makes `convert_to_set_commands` borrow section names from
 the input instead of allocating an owned `String` per section. Output is
