@@ -15,6 +15,58 @@ gains in CI.
 
 ---
 
+## Final-stack coverage-layer verification
+
+The final coverage layer restores the reference's string-load, future/rollback,
+scaling, render/dump, comparison and merge benchmarks. It does not claim a new
+runtime speedup. These are local release-build timings on CPython 3.12.13 and
+Rust 1.98.1, without PGO or a newly measured v3 baseline:
+
+```bash
+RUSTUP_TOOLCHAIN=1.98.1 uv run --no-sync maturin develop --release --locked
+uv run --no-sync pytest tests/benchmarks/test_benchmarks.py tests/benchmarks/test_perf_regression.py -m benchmark -v -s
+cargo +1.98.1 bench --locked --package hier_config_core --bench workflows --no-run
+```
+
+All 25 Python benchmarks passed; the Criterion harness compiled. Ordinary times
+are best-of-three, string-loader pairs alternate 30 samples, and scaling uses
+seven samples. Calibrated tests use their existing three rounds of nine samples.
+Numbers below retain the printed precision. They are not production throughput
+guarantees or proof of CI calibration.
+
+| Workload | Input / output size | Elapsed |
+|---|---|---:|
+| IOS full parse | 8,431 input lines | 0.0004 s |
+| XR full parse | 10,008 input lines | 0.0007 s |
+| IOS tuple fast load | 8,431 input lines | 0.0004 s |
+| Existing tuple full/fast comparison | 8,431 input lines | 0.0004 / 0.0004 s |
+| String full/fast comparison | 8,431 input lines | 0.000370 / 0.000357 s |
+| Remediation, 50 modified interfaces | 8,431 input lines each | 0.0002 s |
+| Remediation, all interfaces modified | 8,431 input lines each | 0.0004 s |
+| Remediation, unrelated configs | 4,431 / 1,501 input lines | 0.0002 s |
+| Future, 100 modified interfaces | 8,431 input lines | 0.0003 s |
+| Rollback workflow, 100 modified interfaces | 8,431 input lines each | 0.0002 s |
+| Future flat additions | 1,000 + 1,000 / 4,000 + 4,000 lines | 0.000114 / 0.000450 s |
+| Sorted traversal | 7,423 nodes | 0.0003 s |
+| Render lines | 7,423 output lines | 0.0002 s |
+| Deep copy | 7,423 nodes | 0.0001 s |
+| String render with exits | 8,428 output lines | 0.0002 s |
+| Dump | 7,423 nodes | 0.0030 s |
+| Unified diff | 8,431 input lines each; 300 output lines | 0.0001 s |
+| Difference | 8,431 input lines each; 100 changed interfaces | 0.0001 s |
+| Merge into empty tree | 8,431 input lines; 7,423 nodes | 0.0032 s |
+| Calibrated deep copy | 3,631 input lines | 0.03 ms |
+| Calibrated dump | 3,631 input lines | 1.25 ms |
+| Calibrated fast load | 3,631 input lines | 0.16 ms |
+| Calibrated iteration | 3,631 input lines | 0.11 ms |
+| Calibrated parse | 3,631 input lines | 0.17 ms |
+| Calibrated remediation | 3,631 / 3,791 input lines | 0.07 ms |
+
+The existing tuple-loader 1.1x assertion remains unchanged, as do all other
+existing thresholds, skips and xfails. The new string comparison also uses 1.1x.
+The separate plugin-based `test_perf_benchmark.py`, its README claim and its
+optional dependency remain outside this layer pending a separate decision.
+
 ## Copy and rendering layer measurements
 
 These measurements include the preceding rules/remediation layer, not the final

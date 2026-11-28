@@ -11,10 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Coverage-completion tests for native formats, tree guards, Unicode, views,
+  and Python boundary contracts, plus a coverage-gaps report.
+- Final-stack string-load, future/rollback/scaling, render/dump, comparison and
+  merge benchmarks, with measured release-build results.
 - A Criterion benchmark harness for core workflows: `cargo bench -p hier_config_core --bench workflows`. `criterion` and `mimalloc` are dev-dependencies only.
 
 ### Changed
 
+- Raise the Rust-core line coverage floor to 99% and Python statement coverage
+  to 100%. Simplify unreachable JSON-number and XML character-data handling
+  while preserving structured-format output and error contracts.
 - Copy cross-tree subtrees and merge stock configs natively, sharing unchanged
   text and computing recursive merge tags bottom-up. Render lines and dumps
   without repeated ancestor/tag walks, and materialize traversal handles in

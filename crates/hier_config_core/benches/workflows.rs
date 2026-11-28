@@ -142,6 +142,15 @@ fn bench_parse(c: &mut Criterion) {
             tree
         });
     });
+    // `HConfig.from_lines` given one string: split in Rust, same loader as above.
+    group.bench_function("fast_load_text_ios_10k", |b| {
+        b.iter(|| {
+            let mut tree = Tree::for_platform(IOS);
+            hier_config_core::parser::load_fast_text(&mut tree, black_box(&text), true)
+                .expect("loads");
+            tree
+        });
+    });
     group.finish();
 }
 

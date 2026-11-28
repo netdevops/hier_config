@@ -276,3 +276,23 @@ fn renders_match_reference_for_deep_ordered_and_numerous_exit_rules() {
         }
     }
 }
+
+#[test]
+fn get_at_falls_back_when_texts_repeat_or_positions_shift() {
+    let mut tree = Tree::from_str(Platform::Generic, "a\nb\nc").unwrap();
+    let root = tree.root;
+    let a = tree.arena[root].children.get("a").unwrap();
+    let c = tree.arena[root].children.get("c").unwrap();
+    let children = &tree.arena[root].children;
+    assert_eq!(children.get_at(0, "a", &tree.arena), Some(a));
+    assert_eq!(children.get_at(0, "c", &tree.arena), Some(c));
+    assert_eq!(children.get_at(9, "c", &tree.arena), Some(c));
+    assert_eq!(children.get_at(1, "missing", &tree.arena), None);
+    let duplicate = tree.create_child_unattached(root, "a");
+    let shared = std::sync::Arc::clone(&tree.arena[duplicate].text);
+    tree.arena[root].children.append(&shared, duplicate, false);
+    assert_eq!(
+        tree.arena[root].children.get_at(3, "a", &tree.arena),
+        Some(a)
+    );
+}

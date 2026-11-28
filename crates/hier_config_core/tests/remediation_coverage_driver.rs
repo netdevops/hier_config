@@ -162,6 +162,32 @@ fn legacy_negation_strategies_and_unified_fallbacks() {
 }
 
 #[test]
+fn unified_negation_only_evaluates_replace_rules_in_the_first_pass() {
+    let driver = driver_with_rules(json!({
+        "negation": [
+            {"strategy": "replace", "match_rules": [{"equals": "special"}], "use": "remove feature"},
+            {"strategy": "default", "match_rules": [{"equals": "feature"}]},
+        ]
+    }));
+    let matched = std::cell::RefCell::new(Vec::new());
+    assert_eq!(
+        driver
+            .try_compute_negation("feature", |rules| {
+                let is_default = rules[0].equals.as_ref().unwrap().matches_equals("feature");
+                matched.borrow_mut().push(is_default);
+                is_default
+            })
+            .unwrap(),
+        "default feature"
+    );
+    assert_eq!(matched.into_inner(), [false, true]);
+    assert_eq!(
+        driver.try_compute_negation("special", |_| true).unwrap(),
+        "remove feature"
+    );
+}
+
+#[test]
 fn replacement_uses_last_regex_and_does_not_leak_unmatched_text() {
     let driver = driver_with_rules(json!({
         "negation": [{
