@@ -204,6 +204,17 @@ def hconfig_from_dump(
     return config
 
 
+def _native_lines(
+    lines: list[str] | tuple[str, ...] | str,
+) -> list[str] | tuple[str, ...] | str:
+    """Preserve subclass overrides while passing exact built-ins directly."""
+    if type(lines) in {str, list, tuple}:
+        return lines
+    if isinstance(lines, str):
+        return list(lines.splitlines())
+    return list(lines)
+
+
 def hconfig_from_lines(
     platform_or_driver: Platform | str | HConfigDriverBase,
     lines: list[str] | tuple[str, ...] | str,
@@ -219,9 +230,8 @@ def hconfig_from_lines(
     core_ran = _core_runs_post_load(driver)
     if isinstance(lines, str):
         _reject_structured_format(lines)
-        lines = lines.splitlines()
 
-    config._load_fast_native(list(lines), core_ran)  # ruff: ignore[private-member-access]
+    config._load_fast_native(_native_lines(lines), core_ran)  # ruff: ignore[private-member-access]
 
     _run_post_load_callbacks(config, driver, core_ran=core_ran)
 

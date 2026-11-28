@@ -52,7 +52,9 @@ If your configuration is already split into lines — for example, streamed from
 config = HConfig.from_lines(Platform.CISCO_IOS, ["hostname router1", "interface Vlan2", " no shutdown"])
 ```
 
-It accepts a list of strings, a tuple of strings, or a single string.
+It accepts a list of strings, a tuple of strings, or a single string. A string
+is split on the same boundaries as `str.splitlines()`. Individual sequence
+items are treated as lines even when they contain embedded line breaks.
 
 ## Serialization round-trip: `dump()` and `from_dump()`
 

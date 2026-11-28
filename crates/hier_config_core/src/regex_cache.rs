@@ -92,7 +92,7 @@ pub fn rule_regex(pattern: &str) -> Result<Arc<regex::Regex>, String> {
 #[derive(Clone, Debug)]
 pub enum MatchRegex {
     Linear(Arc<regex::Regex>),
-    Backtracking(Arc<fancy_regex::Regex>),
+    Backtracking(Arc<Backtracker>),
 }
 
 impl MatchRegex {
@@ -106,15 +106,45 @@ impl MatchRegex {
             .ok_or_else(|| format!("invalid or unsupported regex {pattern:?}"))
     }
 
+    /// Like [`Self::cached`], but resolved through a lock-free per-thread memo.
+    ///
+    /// Lineage rules evaluate the same rule-owned pattern strings for every node, so
+    /// the memo is keyed on the pattern's address and length rather than hashing
+    /// its bytes and taking the process-wide lock. A hit is confirmed by comparing
+    /// the stored text, so a freed and reused buffer can never yield a stale regex.
+    ///
+    /// # Errors
+    ///
+    /// Rejects patterns unsupported by either engine.
+    pub fn local(pattern: &str) -> Result<Self, String> {
+        type Entry = (Box<str>, Result<MatchRegex, String>);
+        thread_local! {
+            static MEMO: std::cell::RefCell<foldhash::HashMap<(usize, usize), Entry>> =
+                std::cell::RefCell::default();
+        }
+        let key = (pattern.as_ptr() as usize, pattern.len());
+        MEMO.with_borrow_mut(|memo| {
+            if let Some((text, resolved)) = memo.get(&key)
+                && **text == *pattern
+            {
+                return resolved.clone();
+            }
+            let resolved = Self::cached(pattern);
+            if memo.len() >= CACHE_CAPACITY {
+                memo.clear();
+            }
+            memo.insert(key, (pattern.into(), resolved.clone()));
+            resolved
+        })
+    }
+
     /// # Errors
     ///
     /// Reports bounded-backtracking failures instead of treating them as nonmatches.
     pub fn is_match(&self, text: &str) -> Result<bool, String> {
         match self {
             Self::Linear(re) => Ok(re.is_match(text)),
-            Self::Backtracking(re) => re
-                .is_match(text)
-                .map_err(|error| format!("regex evaluation failed for {:?}: {error}", re.as_str())),
+            Self::Backtracking(re) => re.is_match(text),
         }
     }
 }
@@ -263,28 +293,107 @@ where
     lookup(cache, &key, |_| regex::RegexSet::new(&patterns).ok())
 }
 
-/// Returns a compiled [`fancy_regex::Regex`], or `None` when the pattern is invalid.
+/// Returns a compiled backtracking matcher, or `None` when the pattern is invalid.
 ///
 /// Used only for patterns the default engine rejects, such as those with lookaround.
 ///
 /// A `backtrack_limit` caps the backtracking work fancy-regex will do on a single
 /// match attempt, so a pathological pattern/input pair (catastrophic backtracking)
-/// fails the match with an error the callers already treat as "no match" instead of
-/// hanging the process.
-pub fn fancy(pattern: &str) -> Option<Arc<fancy_regex::Regex>> {
+/// returns an error instead of hanging the process.
+pub fn fancy(pattern: &str) -> Option<Arc<Backtracker>> {
     /// Maximum backtracking steps per match. Config lines are short, so legitimate
     /// lookaround/backreference patterns stay far below this; catastrophic backtracking
     /// hits it and bails out.
     const BACKTRACK_LIMIT: usize = 100_000;
 
-    static CACHE: OnceLock<Cache<fancy_regex::Regex>> = OnceLock::new();
+    static CACHE: OnceLock<Cache<Backtracker>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
     lookup(cache, pattern, |p| {
-        fancy_regex::RegexBuilder::new(&translate_python_syntax(p))
+        let translated = translate_python_syntax(p);
+        let backtracking = fancy_regex::RegexBuilder::new(&translated)
             .backtrack_limit(BACKTRACK_LIMIT)
             .build()
-            .ok()
+            .ok()?;
+        Some(Backtracker {
+            regex: backtracking,
+            prefilter: linear_prefilter(&translated).and_then(|relaxed| regex(&relaxed)),
+        })
     })
+}
+
+/// A backtracking regex paired with a linear-time necessary condition.
+#[derive(Debug)]
+pub struct Backtracker {
+    regex: fancy_regex::Regex,
+    prefilter: Option<Arc<regex::Regex>>,
+}
+
+impl Backtracker {
+    /// # Errors
+    ///
+    /// Reports bounded-backtracking failures instead of treating them as nonmatches.
+    pub fn is_match(&self, text: &str) -> Result<bool, String> {
+        if let Some(prefilter) = &self.prefilter
+            && !prefilter.is_match(text)
+        {
+            return Ok(false);
+        }
+        self.regex.is_match(text).map_err(|error| {
+            format!(
+                "regex evaluation failed for {:?}: {error}",
+                self.regex.as_str()
+            )
+        })
+    }
+}
+
+/// Relax zero-width and atomic constraints to obtain a necessary condition.
+///
+/// Expressions that cannot be safely relaxed are left to the backtracking engine.
+fn linear_prefilter(pattern: &str) -> Option<String> {
+    use fancy_regex::{Assertion, Expr};
+
+    fn relax(expr: Expr) -> Option<Expr> {
+        Some(match expr {
+            Expr::LookAround(..)
+            | Expr::Assertion(
+                Assertion::LeftWordBoundary
+                | Assertion::RightWordBoundary
+                | Assertion::WordBoundary
+                | Assertion::NotWordBoundary,
+            ) => Expr::Empty,
+            Expr::AtomicGroup(child) => Expr::Concat(vec![relax(*child)?]),
+            Expr::Group(child) => Expr::Group(Box::new(relax(*child)?)),
+            Expr::Concat(children) => {
+                Expr::Concat(children.into_iter().map(relax).collect::<Option<_>>()?)
+            }
+            Expr::Alt(children) => {
+                Expr::Alt(children.into_iter().map(relax).collect::<Option<_>>()?)
+            }
+            Expr::Repeat {
+                child,
+                lo,
+                hi,
+                greedy,
+            } => Expr::Repeat {
+                child: Box::new(relax(*child)?),
+                lo,
+                hi,
+                greedy,
+            },
+            expr @ (Expr::Empty
+            | Expr::Any { .. }
+            | Expr::Literal { .. }
+            | Expr::Delegate { .. }
+            | Expr::Assertion(_)) => expr,
+            _ => return None,
+        })
+    }
+
+    let relaxed = relax(Expr::parse_tree(pattern).ok()?.expr)?;
+    let mut out = String::new();
+    relaxed.to_str(&mut out, 0);
+    Some(out)
 }
 
 #[cfg(test)]
@@ -297,6 +406,25 @@ mod tests {
         let second = regex(r"^interface \S+$").expect("valid pattern");
         assert!(Arc::ptr_eq(&first, &second));
         assert!(first.is_match("interface Ethernet1"));
+    }
+
+    #[test]
+    fn match_regex_local_reuses_compiled_patterns_and_detects_reused_addresses() {
+        let pattern = String::from(r"^interface \S+$");
+        let first = MatchRegex::local(&pattern).expect("valid pattern");
+        let second = MatchRegex::local(&pattern).expect("valid pattern");
+        match (&first, &second) {
+            (MatchRegex::Linear(a), MatchRegex::Linear(b)) => assert!(Arc::ptr_eq(a, b)),
+            _ => panic!("expected the linear engine"),
+        }
+        // Same buffer, new content: the address key must not return a stale regex.
+        let mut buffer = pattern;
+        buffer.replace_range(.., r"^router \S+$");
+        let changed = MatchRegex::local(&buffer).expect("valid pattern");
+        assert_eq!(changed.is_match("router ospf"), Ok(true));
+        assert_eq!(changed.is_match("interface Ethernet1"), Ok(false));
+        assert!(MatchRegex::local("(?<=x)y").is_ok());
+        assert!(MatchRegex::local("(unclosed").is_err());
     }
 
     #[test]
@@ -322,6 +450,71 @@ mod tests {
         let re = fancy(r"^foo(?!bar)").expect("valid pattern");
         assert!(re.is_match("foobaz").unwrap_or(false));
         assert!(!re.is_match("foobar").unwrap_or(true));
+    }
+
+    #[test]
+    fn impossible_backtracking_match_is_rejected_without_exhausting_the_limit() {
+        let re = MatchRegex::cached(r"^(?:(?=a)a+)+b$").expect("valid pattern");
+        let impossible = format!("{}c", "a".repeat(128));
+        assert_eq!(re.is_match(&impossible), Ok(false));
+        assert_eq!(re.is_match("aaab"), Ok(true));
+
+        let possibly_matching = MatchRegex::cached(r"^(?:(?=a)a+)+(?=c)b$").expect("valid pattern");
+        let hard = format!("{}b", "a".repeat(128));
+        assert!(possibly_matching.is_match(&hard).is_err());
+    }
+
+    #[test]
+    fn lookaround_prefilter_only_removes_constraints() {
+        let relaxed = linear_prefilter(r"^\s*template(?!\s+timeout)").unwrap();
+        let prefilter = regex(&relaxed).unwrap();
+        assert!(prefilter.is_match("template foo"));
+        assert!(prefilter.is_match("template timeout 5"));
+        assert!(!prefilter.is_match("interface Gi0"));
+        assert!(linear_prefilter(r"(?<=a)b\bc(?>d|de)").is_some());
+        assert!(linear_prefilter(r"(a)\1").is_none());
+    }
+
+    #[test]
+    fn prefiltered_matches_agree_with_the_backtracking_engine() {
+        let patterns = [
+            r"^\s*template(?!\s+(?:data\s+|options\s+)?timeout)",
+            r"(?i)^INTERFACE(?=\s)",
+            r"(?<=vlan )\d+\b",
+            r"^(\w+) \1$",
+            r"^(?>a|ab)c",
+            r"(?s)^a.(?=c)c$",
+            r"(?i:abc)(?=d)d",
+            "^a(?x)#[\n|b(?=c)c$",
+            r"^a[[b](]|c(?=d)d",
+        ];
+        let lines = [
+            "",
+            "template foo",
+            " template data timeout 5",
+            "interface Gi0",
+            "Interface\tGi0",
+            "vlan 10",
+            "vlan 10x",
+            "abc abc",
+            "abc",
+            "ac",
+            "a\nc",
+            "ABCd",
+            "bc",
+            "cd",
+        ];
+        for pattern in patterns {
+            let native = MatchRegex::cached(pattern).unwrap();
+            let reference = fancy_regex::Regex::new(pattern).unwrap();
+            for line in lines {
+                assert_eq!(
+                    native.is_match(line).unwrap(),
+                    reference.is_match(line).unwrap(),
+                    "{pattern:?} on {line:?}"
+                );
+            }
+        }
     }
 
     #[test]

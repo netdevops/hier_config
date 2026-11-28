@@ -114,9 +114,12 @@ Move unsupported text transformations into explicit preprocessing or rewrite
 the affected rule without changing its intended matching behavior.
 
 Matching-only `MatchRule` and indentation checks can use a bounded
-`fancy-regex` fallback for richer patterns; its execution-limit failures are
-also errors, not false matches. A pattern accepted for boolean matching can
-therefore still be rejected when a rule needs its captured groups.
+`fancy-regex` fallback for richer patterns. A conservative linear prefilter
+may return no match without invoking backtracking when it can prove a match
+impossible; previously the same input could exhaust the backtracking limit.
+When the prefilter cannot rule a match out, execution-limit failures remain
+errors. A pattern accepted for boolean matching can therefore still be
+rejected when a rule needs its captured groups.
 
 Standalone Rust consumers loading dynamic rules should use fallible APIs:
 `Driver::try_compute_negation()`, `Driver::try_idempotency_key()`,

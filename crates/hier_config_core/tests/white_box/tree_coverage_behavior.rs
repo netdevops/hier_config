@@ -1,10 +1,10 @@
-use hier_config_core::arena::NodeId;
-use hier_config_core::models::{
+use crate::arena::NodeId;
+use crate::models::{
     Dump, DumpLine, Instance, MatchRule, OrderingRule, ParentAllowsDuplicateChildRule,
     ReferenceLocation, SectionalExitingRule, SectionalOverwriteNoNegateRule,
     SectionalOverwriteRule, TagRule, TextStyle, UnusedObjectRule,
 };
-use hier_config_core::{Platform, Tree, TreeError};
+use crate::{Platform, Tree, TreeError};
 use std::collections::BTreeSet;
 
 fn tags(values: &[&str]) -> BTreeSet<String> {

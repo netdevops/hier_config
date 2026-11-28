@@ -5,7 +5,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use hier_config_core::{NodeId, Platform, Tree};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PySet, PyWeakrefMethods, PyWeakrefReference};
+use pyo3::types::{PyDict, PyList, PySet, PyString, PyWeakrefMethods, PyWeakrefReference};
 
 /// Lock poisoning is an error, not permission to continue with damaged state.
 pub(crate) trait PyRwLockExt<T> {
@@ -28,7 +28,7 @@ impl<T> PyRwLockExt<T> for RwLock<T> {
 }
 
 pub(crate) fn ensure_live(tree: &Tree, node_id: NodeId) -> PyResult<()> {
-    if tree.arena.contains(node_id) {
+    if tree.get(node_id).is_some() {
         Ok(())
     } else {
         Err(pyo3::exceptions::PyValueError::new_err(
@@ -66,11 +66,212 @@ pub struct SharedTree {
     /// `intern_cache` keeps the handle cheap to re-materialize instead.
     pub root_handle: RwLock<Option<Py<PyWeakrefReference>>>,
     pub driver_obj: RwLock<Option<Py<PyAny>>>,
-    /// The `driver.rules` object the Rust tree was last synchronized from.
+    /// What the driver's rules looked like when this tree's Rust rules were
+    /// last set. It always describes the rules the Rust tree holds, so a tree
+    /// whose rules were cloned from another can share that tree's fingerprint.
+    pub synced: RwLock<Option<Arc<RulesFingerprint>>>,
+}
+
+/// The state of a driver's rules at the moment they were synced into Rust.
+///
+/// `HConfigDriverRules` is frozen, so once a rules object exists only the
+/// contents of its list fields can change. Holding the rules object, every
+/// field value and every list item (rather than their `id()`s) makes the
+/// identity comparisons sound: a freed object's address can be reused, a live
+/// reference cannot. Every field is recorded, not just the lists, so a rules
+/// subclass that is not frozen is covered too.
+#[derive(Debug)]
+pub struct RulesFingerprint {
+    rules: Py<PyAny>,
+    fields: Vec<FieldFingerprint>,
+    /// `None` for a test double whose prefixes are not strings.
+    prefixes: Option<(String, String)>,
+    /// Hash of [`Self::same_content`]'s inputs, to rule most entries out cheaply.
+    content_hash: u64,
+}
+
+#[derive(Debug)]
+struct FieldFingerprint {
+    name: Py<PyString>,
+    value: Py<PyAny>,
+    /// The items of a list field, in order.
+    items: Option<Vec<Py<PyAny>>>,
+}
+
+fn content_hash(
+    rules: &Bound<'_, PyAny>,
+    fields: &[FieldFingerprint],
+    prefixes: Option<&(String, String)>,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    rules.get_type().as_ptr().hash(&mut hasher);
+    prefixes.hash(&mut hasher);
+    for field in fields {
+        match &field.items {
+            Some(items) => items
+                .iter()
+                .for_each(|item| item.as_ptr().hash(&mut hasher)),
+            None => field.value.as_ptr().hash(&mut hasher),
+        }
+    }
+    hasher.finish()
+}
+
+/// Rules already read from Python, shared by every tree whose driver holds the
+/// same rule objects.
+///
+/// `get_hconfig(platform, ...)` builds a new driver per call, but its rules
+/// reuse the same frozen rule objects, so without this each parse would
+/// serialise and re-validate an identical rule set. Entries hold their rule
+/// objects, which keeps the identity comparisons sound.
+struct SharedRules {
+    fingerprint: Arc<RulesFingerprint>,
+    rules: hier_config_core::DriverRules,
+}
+
+fn shared_rules() -> &'static std::sync::Mutex<Vec<SharedRules>> {
+    static SHARED: std::sync::OnceLock<std::sync::Mutex<Vec<SharedRules>>> =
+        std::sync::OnceLock::new();
+    SHARED.get_or_init(Default::default)
+}
+
+/// Bounds [`shared_rules`]; drivers with per-instance rules each add an entry.
+const SHARED_RULES_CAPACITY: usize = 32;
+
+fn rule_cache_poisoned<T>(_: T) -> PyErr {
+    pyo3::exceptions::PyRuntimeError::new_err("driver rule cache poisoned")
+}
+
+/// The core rules for `rules_obj`, from [`shared_rules`] when a driver with the
+/// same rule objects was read before, otherwise read from Python and shared.
+///
+/// Returns `Ok(None)` for the `MagicMock` shape, as [`build_driver_rules`] does.
+fn read_rules(
+    py: Python<'_>,
+    rules_obj: &Bound<'_, PyAny>,
+    fingerprint: &Arc<RulesFingerprint>,
+) -> PyResult<Option<hier_config_core::DriverRules>> {
+    if let Some(shared) = shared_rules()
+        .lock()
+        .map_err(rule_cache_poisoned)?
+        .iter()
+        .find(|shared| shared.fingerprint.same_content(fingerprint, py))
+    {
+        return Ok(Some(shared.rules.clone()));
+    }
+    let Some(driver_rules) = build_driver_rules(py, rules_obj)? else {
+        return Ok(None);
+    };
+    let mut shared = shared_rules().lock().map_err(rule_cache_poisoned)?;
+    if shared.len() >= SHARED_RULES_CAPACITY {
+        shared.clear();
+    }
+    shared.push(SharedRules {
+        fingerprint: Arc::clone(fingerprint),
+        rules: driver_rules.clone(),
+    });
+    Ok(Some(driver_rules))
+}
+
+/// The driver's `negation_prefix` and `declaration_prefix`, or `None` when a
+/// test double returns something other than strings.
+fn driver_prefixes(driver: &Bound<'_, PyAny>) -> PyResult<Option<(String, String)>> {
+    let negation = driver.getattr("negation_prefix")?.extract::<String>();
+    let declaration = driver.getattr("declaration_prefix")?.extract::<String>();
+    Ok(match (negation, declaration) {
+        (Ok(negation), Ok(declaration)) => Some((negation, declaration)),
+        _ => None,
+    })
+}
+
+impl RulesFingerprint {
+    fn capture(rules: &Bound<'_, PyAny>, prefixes: Option<(String, String)>) -> PyResult<Self> {
+        let mut fields = Vec::new();
+        // A test double has no pydantic fields to record; its rules are never
+        // read into Rust, so the rules object's identity is all that matters.
+        if prefixes.is_some()
+            && let Ok(model_fields) = rules.get_type().getattr("model_fields")
+            && let Ok(names) = model_fields.try_iter()
+        {
+            for name in names {
+                let name = name?.cast_into::<PyString>()?;
+                let value = rules.getattr(&name)?;
+                let items = value
+                    .cast::<PyList>()
+                    .ok()
+                    .map(|list| list.iter().map(Bound::unbind).collect());
+                fields.push(FieldFingerprint {
+                    name: name.unbind(),
+                    value: value.unbind(),
+                    items,
+                });
+            }
+        }
+        let content_hash = content_hash(rules, &fields, prefixes.as_ref());
+        Ok(Self {
+            rules: rules.clone().unbind(),
+            fields,
+            prefixes,
+            content_hash,
+        })
+    }
+
+    /// Whether `other` holds the same rule objects, not necessarily in the
+    /// same rules object or the same lists.
     ///
-    /// Holding the object (rather than its `id()`) makes the identity check
-    /// sound: a freed object's address can be reused, a live reference cannot.
-    pub synced_rules: RwLock<Option<Py<PyAny>>>,
+    /// Fresh drivers of a platform build new lists around one shared set of
+    /// frozen rule objects, so this is what lets them share parsed rules.
+    fn same_content(&self, other: &Self, py: Python<'_>) -> bool {
+        self.content_hash == other.content_hash
+            && self.prefixes == other.prefixes
+            && self
+                .rules
+                .bind(py)
+                .get_type()
+                .is(other.rules.bind(py).get_type())
+            && self.fields.len() == other.fields.len()
+            && self.fields.iter().zip(&other.fields).all(|(mine, theirs)| {
+                mine.name.bind(py).is(theirs.name.bind(py))
+                    && match (&mine.items, &theirs.items) {
+                        (Some(mine), Some(theirs)) => {
+                            mine.len() == theirs.len()
+                                && mine
+                                    .iter()
+                                    .zip(theirs)
+                                    .all(|(a, b)| a.bind(py).is(b.bind(py)))
+                        }
+                        (None, None) => mine.value.bind(py).is(theirs.value.bind(py)),
+                        _ => false,
+                    }
+            })
+    }
+
+    /// Whether `driver` still has exactly the rules this fingerprint recorded.
+    fn matches(&self, driver: &Bound<'_, PyAny>, rules: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let py = driver.py();
+        if !rules.is(self.rules.bind(py)) || driver_prefixes(driver)? != self.prefixes {
+            return Ok(false);
+        }
+        for field in &self.fields {
+            let value = rules.getattr(field.name.bind(py))?;
+            if !value.is(field.value.bind(py)) {
+                return Ok(false);
+            }
+            if let Some(items) = &field.items {
+                let list = value.cast::<PyList>()?;
+                if list.len() != items.len()
+                    || !items
+                        .iter()
+                        .zip(list.iter())
+                        .all(|(recorded, current)| current.is(recorded.bind(py)))
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
 }
 
 impl SharedTree {
@@ -94,7 +295,7 @@ impl SharedTree {
             intern_cache: RwLock::new(HashMap::new()),
             root_handle: RwLock::new(None),
             driver_obj: RwLock::new(None),
-            synced_rules: RwLock::new(None),
+            synced: RwLock::new(None),
         }
     }
 
@@ -142,14 +343,48 @@ impl SharedTree {
             return Ok(());
         };
         {
-            let guard = self.synced_rules.read_py()?;
+            let guard = self.synced.read_py()?;
             if let Some(previous) = guard.as_ref()
-                && previous.bind(py).is(&rules_obj)
+                && previous.rules.bind(py).is(&rules_obj)
             {
                 return Ok(());
             }
         }
         self.sync_rules(py)
+    }
+
+    /// Adopts `source`'s sync record for a tree whose Rust rules were just
+    /// cloned from `source`, when both use the same driver object.
+    ///
+    /// The fingerprint then still describes this tree's rules, so the next
+    /// [`Self::sync_rules`] can skip re-reading them. With different drivers
+    /// nothing is adopted and the usual sync runs.
+    ///
+    /// Returns whether a fingerprint was adopted.
+    pub fn inherit_sync(&self, source: &Self) -> PyResult<bool> {
+        let same_driver = match (&*self.driver_obj.read_py()?, &*source.driver_obj.read_py()?) {
+            (Some(mine), Some(theirs)) => mine.as_ptr() == theirs.as_ptr(),
+            _ => false,
+        };
+        if !same_driver {
+            return Ok(false);
+        }
+        let fingerprint = source.synced.read_py()?.clone();
+        let adopted = fingerprint.is_some();
+        *self.synced.write_py()? = fingerprint;
+        Ok(adopted)
+    }
+
+    /// Settles the rules of a tree whose Rust rules were cloned from `source`.
+    ///
+    /// Equivalent to a fresh sync, but when `source`'s record still matches the
+    /// driver it costs a fingerprint check instead of re-serialising the rules.
+    pub fn sync_rules_from(&self, py: Python<'_>, source: &Self) -> PyResult<()> {
+        if self.inherit_sync(source)? {
+            self.sync_rules(py)
+        } else {
+            self.sync_rules_if_stale(py)
+        }
     }
 
     pub fn sync_rules(&self, py: Python<'_>) -> PyResult<()> {
@@ -163,22 +398,26 @@ impl SharedTree {
         let driver_bound = driver.bind(py);
 
         let rules_obj = driver_bound.getattr("rules")?;
+        // Serialising the rules is the expensive part of a sync, and they rarely
+        // change between operations, so skip it when nothing has.
+        if let Some(previous) = self.synced.read_py()?.clone()
+            && previous.matches(driver_bound, &rules_obj)?
+        {
+            return Ok(());
+        }
         // A test double (`MagicMock(spec=HConfigDriverBase)`) satisfies every
         // `getattr` but returns mocks instead of a `str`/JSON document. That shape
         // is not a misconfigured driver, so fall back to the platform defaults and
         // skip the sync rather than failing construction. A real driver whose JSON
         // is malformed still raises below.
-        let (Ok(np_str), Ok(dp_str)) = (
-            driver_bound.getattr("negation_prefix")?.extract::<String>(),
-            driver_bound
-                .getattr("declaration_prefix")?
-                .extract::<String>(),
-        ) else {
-            *self.synced_rules.write_py()? = Some(rules_obj.unbind());
+        let prefixes = driver_prefixes(driver_bound)?;
+        let fingerprint = Arc::new(RulesFingerprint::capture(&rules_obj, prefixes.clone())?);
+        let Some((np_str, dp_str)) = prefixes else {
+            *self.synced.write_py()? = Some(fingerprint);
             return Ok(());
         };
-        let Some(driver_rules) = build_driver_rules(py, &rules_obj)? else {
-            *self.synced_rules.write_py()? = Some(rules_obj.unbind());
+        let Some(driver_rules) = read_rules(py, &rules_obj, &fingerprint)? else {
+            *self.synced.write_py()? = Some(fingerprint);
             return Ok(());
         };
         {
@@ -187,7 +426,7 @@ impl SharedTree {
             tree.driver.declaration_prefix = dp_str;
             tree.driver.rules = driver_rules;
         }
-        *self.synced_rules.write_py()? = Some(rules_obj.unbind());
+        *self.synced.write_py()? = Some(fingerprint);
         Ok(())
     }
 

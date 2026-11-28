@@ -15,9 +15,115 @@ gains in CI.
 
 ---
 
+## Rules and remediation layer measurements
+
+These are measurements of the rules and remediation layer on top of the Python
+loading layer, not the final stack. On an Apple M2 Max with CPython 3.13.13,
+each value is the median of three fresh-process medians, with 20 timed calls
+per process after three warmups and garbage collection outside each call. The
+v3 environment used hier-config 3.7.0 from PyPI. The v4 wheel was built with
+`maturin build --release --locked` using Rust 1.98.1, without PGO. Inputs were
+parsed once before timing, so the figures exclude parsing.
+
+| Workload | v3.7.0 | Rules and remediation layer | Speedup |
+|---|---:|---:|---:|
+| IOS remediation, 5% changed | 9.607 ms | 0.157 ms | 61.3x |
+| IOS remediation, 100% changed | 17.939 ms | 0.460 ms | 39.0x |
+| IOS remediation, disjoint configs | 11.945 ms | 0.295 ms | 40.6x |
+| IOS-XR remediation, 200 descriptions changed | 36.927 ms | 0.305 ms | 120.9x |
+| IOS `future()`, 5% changed | 9.318 ms | 0.581 ms | 16.0x |
+| `WorkflowRemediation` remediation and rollback, 5% changed | 20.200 ms | 0.325 ms | 62.1x |
+| IOS `unified_diff()`, 5% changed | 4.856 ms | 0.101 ms | 48.1x |
+
+The IOS input is the 1,000-interface generator from
+`tests/benchmarks/test_benchmarks.py`: 8,431 lines and 7,423 nodes in both
+versions. The 5% and 100% cases change `ip ospf cost` on 50 or all
+interfaces. The disjoint case compares a 500-interface config with 500
+unrelated loopbacks. The IOS-XR case uses the 1,000-interface XR generator
+with 200 descriptions changed. Each workflow call constructs a new
+`WorkflowRemediation` and reads both configs. These synthetic timings do not
+predict production throughput.
+
+Faster shared post-load work narrowed the margin of the unchanged
+best-of-three 1.1x relative fast-load benchmark, because tuple input still
+pays a fixed per-item extraction cost. Before the fix, 60 alternating paired
+samples on its 8,431-line input measured text at 0.360 ms and tuple loading
+at 0.397 ms (medians): a median tuple/text ratio of 1.101, with 31 pairs
+above 1.1x. The assertion passed 66 of 70 runs. Exact `str` tuple items now
+take a type-pointer check and are collected into preallocated vectors. After
+the fix, 120 paired samples measured text at 0.369 ms and tuple loading at
+0.394 ms: a median ratio of 1.067, with one pair above 1.1x. The unchanged
+assertion passed 70 consecutive runs. Timings vary with system load.
+
+---
+
+## Python loading layer measurements
+
+These are measurements of the loading layer on top of the parser layer, not
+the final stack. On an Apple M2 Max with CPython 3.13.13, each value is the
+median of three fresh-process medians, with 20 timed calls per process after
+three warmups and garbage collection outside each call. The v3 environment
+used hier-config 3.7.0 from PyPI; the v4 extension was built in release mode
+with Rust 1.98.1 and without PGO. Each synthetic IOS input has 6,001 lines and
+produces 4,801 nodes in both versions.
+
+| Workload | v3.7.0 | Loading layer | Speedup |
+|---|---:|---:|---:|
+| Pre-split tuple | 34.646 ms | 0.462 ms | 75.0x |
+| Fast-load string | 34.800 ms | 0.419 ms | 83.0x |
+| Construct workflow from two strings | 72.365 ms | 0.575 ms | 125.8x |
+
+The input consists of a hostname and 1,200 interfaces, each with a unique
+description and address, `no shutdown`, and a `!` separator. The v3 workflow
+constructs two configs with `get_hconfig()` before creating the workflow; v4
+uses `WorkflowRemediation.from_strings()`. Timings include construction but
+not remediation. They are synthetic, not production throughput guarantees.
+
+For the unchanged relative benchmark's 8,431-line input, 120 alternating
+paired samples measured text at 0.473 ms and tuple loading at 0.514 ms
+(medians), with a median paired tuple/text ratio of 1.087; 9 pairs exceeded
+1.1x. The existing best-of-three 1.1x assertion passed 70 consecutive runs;
+timings vary with system load.
+
+---
+
+## Parser layer measurements
+
+The parser optimization layer was measured independently, on top of the
+preceding storage layer. These results are not timings from the later layers or
+the 4.0 release figures below. Each value is the median of three fresh-process
+runs; each run reports the median of 25 parses, or five for the largest input.
+Inputs were warmed up first and garbage collection ran outside timed calls.
+Both versions used CPython 3.15.0 on an Apple M2 Max; the native extension was
+compiled with `maturin develop --release --locked` without PGO. Node counts
+matched between versions.
+
+| Generated workload | Lines | Nodes | v3.7.0 | Parser layer | Speedup |
+|---|---:|---:|---:|---:|---:|
+| Cisco IOS, small | 1,231 | 1,103 | 7.912 ms | 0.152 ms | 52.1x |
+| Cisco IOS, medium | 10,031 | 8,823 | 66.141 ms | 0.625 ms | 105.9x |
+| Cisco IOS, large | 48,431 | 42,423 | 334.722 ms | 2.729 ms | 122.6x |
+| Cisco IOS-XR | 10,009 | 9,007 | 91.130 ms | 1.088 ms | 83.7x |
+| Cisco IOS, Unicode descriptions | 10,031 | 8,823 | 66.305 ms | 0.804 ms | 82.5x |
+
+The IOS and IOS-XR generators are from `tests/benchmarks/test_benchmarks.py`,
+using 120, 1,200 and 6,000 IOS interfaces and 1,000 XR interfaces. The Unicode
+case replaces generated descriptions with accented and CJK text. These
+synthetic parse timings do not predict production throughput.
+
+For an 8,431-line tuple input, reusing the fast loader's indentation scan
+measured 0.680 ms versus 0.726 ms before that change (one best-of-three
+measurement each). At that layer the optional relative fast-load benchmark still failed:
+tuple loading took 0.693 ms versus 0.561 ms for text parsing. The subsequent
+loading layer addresses Python input extraction without changing its 1.1x
+assertion.
+
+---
+
 ## Executive Summary
 
-On a 10,000-line Cisco IOS configuration (8,823 nodes), hier_config 4.0 achieves
+In the original 4.0 measurements, on a 10,000-line Cisco IOS configuration
+(8,823 nodes), hier_config 4.0 achieves
 **3x to 259x speedups** across core operations compared to the pure-Python 3.x
 baseline:
 
@@ -322,6 +428,77 @@ another **61%** in that experiment. These are historical measurements, not
 a blanket API return-type promise; consult the
 [migration reference](../user/rust-core-changes.md#traversal-return-types)
 and current stubs for the supported iterator/collection contracts.
+
+### Pass 6: Storage Foundation and Native Criterion Harness
+`Tree` storage is now private to the core crate. Bindings, parser,
+remediation and platform code read nodes through accessors (`get`,
+`storage_len`) and update them through narrow setters. This keeps the
+child-index invariants in one module. On top of that boundary:
+
+- **Indexed child lookup**: `Children` keeps its text index in a
+  `foldhash`-hashed map. The index is maintained when children are inserted,
+  removed or reordered, and `get_at` gives positional access without
+  rebuilding the index.
+- **Arena reservation**: `Tree::reserve_nodes` sizes the arena before bulk
+  insertion. `shrink_node_storage` releases capacity only after a large
+  overestimate, so estimates that are close never cause a reallocation.
+- **Insertion primitives**: `add_parsed_child` (which rejects stale parents
+  and empty text) and `append_shared_child` (which appends without a
+  duplicate check and keeps the first indexed child) are building blocks for
+  later parser and copy work.
+
+Measured on an Apple M2 Max with CPython 3.15. Each figure is the median of
+three alternating fresh-process runs; each run takes the median of 25
+samples (5 for the 50k and `deepcopy` cases) after a warm-up call. The
+configs come from the generators in `tests/benchmarks/test_benchmarks.py`.
+Remediation inputs change 100 OSPF costs (10k) or 200 (50k).
+`future()`, `rollback_config` and the diff rows use 1,000 interfaces with 100
+changes. `rollback_config` builds a fresh `WorkflowRemediation` for each
+sample. The other workloads use the 10k-line tree.
+
+| Workload | v3.7.0 (ms) | v4.0 baseline (ms) | Pass 6 (ms) | vs v3.7.0 | vs v4.0 baseline |
+|---|---:|---:|---:|---:|---:|
+| `get_hconfig` IOS 1k | 7.79 | 0.30 | 0.24 | 32.3x | 1.25x |
+| `get_hconfig` IOS 10k | 65.92 | 2.12 | 1.59 | 41.6x | 1.34x |
+| `get_hconfig` IOS 50k | 421.55 | 10.15 | 7.52 | 56.0x | 1.35x |
+| `get_hconfig` IOS-XR 10k | 92.17 | 5.76 | 5.30 | 17.4x | 1.09x |
+| `config_to_get_to` 10k | 12.52 | 3.75 | 2.29 | 5.5x | 1.64x |
+| `config_to_get_to` 50k | 58.95 | 32.76 | 21.87 | 2.7x | 1.50x |
+| `future()` | 12.69 | 1.21 | 0.71 | 17.9x | 1.71x |
+| `rollback_config` | 120.36 | 6.82 | 4.63 | 26.0x | 1.47x |
+| `unified_diff()` | 4.70 | 0.35 | 0.17 | 27.4x | 2.05x |
+| `difference()` | 16.22 | 2.87 | 1.69 | 9.6x | 1.70x |
+| `copy.deepcopy()` | 182.76 | 0.15 | 0.10 | 1847.2x | 1.47x |
+| `str()` | 31.68 | 1.16 | 1.14 | 27.8x | 1.01x |
+| `dump()` | 17.71 | 3.87 | 3.90 | 4.5x | 0.99x |
+| `all_children_sorted()` | 2.13 | 0.42 | 0.41 | 5.2x | 1.01x |
+| `merge()` | 25.18 | 29.38 | 30.18 | 0.8x | 0.97x |
+
+Rendering, `dump()` and sorted traversal are bound by building CPython
+objects, so this pass leaves them unchanged. `merge()` is still slower than
+v3.7.0; making it faster is left for future work.
+
+#### Native benchmarks with Criterion
+
+`crates/hier_config_core/benches/workflows.rs` benchmarks the core crate
+directly, with no Python overhead:
+
+```bash
+cargo bench --locked -p hier_config_core --bench workflows
+```
+
+The benchmark groups cover:
+
+- parsing, including `fast_load_ios_10k`
+- tree operations on the 10k config: deep copy, `all_children_sorted`,
+  dump, rendering lines and `to_lines`, and merge
+- remediation, including the disjoint-500 and XR 10k cases
+- `future_1000_interfaces`, `future_flat_additions_4000` and
+  `rollback_1000_interfaces`
+- unified diff and difference
+
+`criterion` and `mimalloc` are dev-dependencies used only by this harness.
+The library and the wheels never link `mimalloc`.
 
 ---
 
