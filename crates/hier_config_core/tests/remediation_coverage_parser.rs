@@ -137,6 +137,38 @@ fn hierarchical_set_conversion_handles_siblings_and_preformatted_commands() {
 }
 
 #[test]
+fn set_conversion_borrowed_sections_keep_trimmed_paths_across_dedents() {
+    let text = concat!(
+        "interfaces   ge-0/0/0   {\n",
+        "    unit 0 {\n",
+        "        family inet {\n",
+        "            address 192.0.2.1/24;\n",
+        "        }\n",
+        "    }\n",
+        "    {}\n",
+        "    description uplink;\n",
+        "}\n",
+        "protocols {\n",
+        "    ospf area 0 }\n",
+        "        interface ge-0/0/0;\n",
+        "};\n",
+        "    stray leaf;\n",
+        "top leaf",
+    );
+    assert_eq!(
+        convert_to_set_commands(text),
+        [
+            "set interfaces   ge-0/0/0 unit 0 family inet address 192.0.2.1/24",
+            "set interfaces   ge-0/0/0 description uplink",
+            "set protocols ospf area 0 interface ge-0/0/0",
+            "set stray leaf",
+            "set top leaf",
+        ]
+        .join("\n")
+    );
+}
+
+#[test]
 fn per_line_sub_rules_see_the_text_left_by_earlier_rules() {
     let driver = Driver {
         rules: serde_json::from_value(json!({

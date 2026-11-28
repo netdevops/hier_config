@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Raise the Rust-core line coverage floor to 99% and Python statement coverage
   to 100%. Simplify unreachable JSON-number and XML character-data handling
   while preserving structured-format output and error contracts.
+- Borrow section names while converting hierarchical configs to set
+  commands, avoiding a `String` allocation per section with unchanged output.
+- Restore `pytest-benchmark` as a development-only dependency for the
+  plugin-based benchmarks in `tests/benchmarks/test_perf_benchmark.py`.
 - Copy cross-tree subtrees and merge stock configs natively, sharing unchanged
   text and computing recursive merge tags bottom-up. Render lines and dumps
   without repeated ancestor/tag walks, and materialize traversal handles in

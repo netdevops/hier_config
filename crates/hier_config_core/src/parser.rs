@@ -642,7 +642,7 @@ impl PreparedSubs {
 
 /// Converts a Juniper / `VyOS` / Nokia style config string into a list of set commands.
 pub fn convert_to_set_commands(config_raw: &str) -> String {
-    let mut path: Vec<String> = Vec::new();
+    let mut path: Vec<&str> = Vec::new();
     let mut set_commands: Vec<String> = Vec::new();
 
     for line in config_raw.lines() {
@@ -664,7 +664,7 @@ pub fn convert_to_set_commands(config_raw: &str) -> String {
         if stripped.ends_with('{') || stripped.ends_with('}') {
             let section = stripped.trim_end_matches(['{', '}']).trim();
             if !section.is_empty() {
-                path.push(section.to_string());
+                path.push(section);
             }
         } else if stripped.starts_with("set ") || stripped.starts_with("delete ") {
             set_commands.push(stripped.to_string());

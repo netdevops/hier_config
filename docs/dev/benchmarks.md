@@ -24,11 +24,13 @@ Rust 1.98.1, without PGO or a newly measured v3 baseline:
 
 ```bash
 RUSTUP_TOOLCHAIN=1.98.1 uv run --no-sync maturin develop --release --locked
-uv run --no-sync pytest tests/benchmarks/test_benchmarks.py tests/benchmarks/test_perf_regression.py -m benchmark -v -s
+uv run --no-sync pytest -m benchmark -v -s
 cargo +1.98.1 bench --locked --package hier_config_core --bench workflows --no-run
 ```
 
-All 25 Python benchmarks passed; the Criterion harness compiled. Ordinary times
+All 31 Python benchmarks, including the six plugin-based
+`test_perf_benchmark.py` cases, passed in three consecutive full runs; the
+Criterion harness compiled. Ordinary times
 are best-of-three, string-loader pairs alternate 30 samples, and scaling uses
 seven samples. Calibrated tests use their existing three rounds of nine samples.
 Numbers below retain the printed precision. They are not production throughput
@@ -62,10 +64,32 @@ guarantees or proof of CI calibration.
 | Calibrated parse | 3,631 input lines | 0.17 ms |
 | Calibrated remediation | 3,631 / 3,791 input lines | 0.07 ms |
 
+`test_perf_benchmark.py` uses the restored development-only
+`pytest-benchmark` plugin (5.3.0, with `py-cpuinfo2` 10.1.1; both pure-Python
+wheels). Its statistics come from the same full run:
+
+| Plugin benchmark | Min | Median | Rounds |
+|---|---:|---:|---:|
+| Parse IOS 1k lines | 63.3 us | 65.7 us | 11,337 |
+| Parse IOS 10k lines | 432.9 us | 451.7 us | 1,121 |
+| Parse IOS 50k lines | 2,112.6 us | 2,416.0 us | 5 |
+| Remediation 10k lines | 184.0 us | 189.3 us | 4,611 |
+| Remediation 50k lines | 818.3 us | 848.9 us | 5 |
+| Iteration 10k lines | 288.6 us | 304.4 us | 2,624 |
+
 The existing tuple-loader 1.1x assertion remains unchanged, as do all other
 existing thresholds, skips and xfails. The new string comparison also uses 1.1x.
-The separate plugin-based `test_perf_benchmark.py`, its README claim and its
-optional dependency remain outside this layer pending a separate decision.
+At sub-millisecond scale the tuple assertion is timing-sensitive: one earlier
+full run failed it (0.000471 s fast against 0.000393 s full), and 18 of 20
+isolated reruns passed before the three green full runs above.
+
+The final layer also makes `convert_to_set_commands` borrow section names from
+the input instead of allocating an owned `String` per section. Output is
+unchanged and pinned by a Rust regression test covering padded and nested
+sections, `{}`, `name }`, `};`, deep dedents and top-level leaves. Alternating
+release-mode runs of 50 samples on a 16,002-line hierarchical configuration
+measured 1.15 / 1.05 ms best with the change and 1.19 / 1.09 ms without it.
+That is an allocation reduction within noise, not a claimed speedup.
 
 ## Copy and rendering layer measurements
 
