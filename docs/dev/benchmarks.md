@@ -84,14 +84,26 @@ At sub-millisecond scale the tuple assertion is timing-sensitive. The
 experimental unsafe `PyUnicode_AsUTF8AndSize` / `borrowed_utf8` fast path was
 rejected; tuple loading again uses safe PyO3 `cast_exact` / `to_str` with the
 subclass fallback. Surrogate, subclass and invalid-item error assertions still
-pass. Inherited copy/render FFI helpers are unchanged.
+pass.
+
+The inherited `unsafe` `generic_setattr` / `generic_new` dump helpers were also
+removed, so the Python binding contains no `unsafe` code. `dump()` now assigns
+each `DumpLine`'s `__dict__`, fields set, extra and private slots through
+Pydantic's member descriptors in batched `map` passes, avoiding an argument
+tuple built from Rust per call, and skips the recursive tag union when no dumped
+node carries a tag. Output and equality are unchanged. The unchanged
+`test_native_backend_cost_ceiling[dump-0.53]` measured 0.4921 units (1.51 ms
+against a 3.07 ms calibration unit) in the full suite and 0.5047-0.5078 units
+in three isolated runs; the plain safe-slot version had measured 0.54-0.70.
 
 The smaller fast-load margin and intermittent benchmark failures are an
 accepted, documented caveat, not an open blocker or a claim of repeatability.
-After all local gates completed, 70 fresh-process isolated repeats passed
-64/70 at one-minute host load averages of 21.29-28.31 (the shared host was not
-idle). The six failures were retained, not retried away. A subsequent full
-suite passed 31/31. Four hundred alternating pairs on the same 8,431-line IOS
+After all local gates completed on the final safe build, 70 fresh-process
+isolated repeats passed 60/70 at one-minute host load averages of 8.70-9.21
+(the shared host was not idle). Printed ratios were 0.9x (37), 1.0x (30) and
+1.1x (3); the ten failures measured 1.102-1.134x and were retained, not
+retried away. An earlier safe-loader run passed 64/70 at loads of 21.29-28.31.
+The full benchmark suite passed 31/31 immediately before the repeats. Four hundred alternating pairs on the same 8,431-line IOS
 input measured:
 
 | Safe-loader workload | Best | Median |

@@ -133,65 +133,57 @@ impl PyHConfig {
 
 type DumpRow = (usize, Py<PyAny>, Py<PyAny>, Py<PyAny>, bool);
 
-/// `object.__setattr__(obj, name, value)` without the Python-level call.
+/// Reads every dumped node's state straight out of the arena.
 ///
-/// Pydantic's `BaseModel` overrides `__setattr__`, so populating an instance's
-/// slots has to go through `object`'s implementation. Calling it as a bound
-/// method allocates an argument tuple per assignment; `Py<PyAny>_GenericSetAttr`
-/// *is* that implementation and takes its arguments directly.
-///
-/// # Safety
-///
-/// The three pointers come from live `Bound` handles, so they are valid and the
-/// GIL is held for the duration of the call. A non-zero return means `CPython`
-/// has
-/// set the error indicator, which is converted back into a `PyErr`.
-#[allow(unsafe_code)]
-fn generic_setattr(
-    obj: &Bound<'_, PyAny>,
-    name: &Bound<'_, PyAny>,
-    value: &Bound<'_, PyAny>,
-) -> PyResult<()> {
-    // SAFETY: The three pointers come from live `Bound` handles, so they are
-    // valid and the GIL is held for the duration of the call. A non-zero return
-    // means CPython has set the error indicator, which is converted back to PyErr.
-    let rc =
-        unsafe { pyo3::ffi::PyObject_GenericSetAttr(obj.as_ptr(), name.as_ptr(), value.as_ptr()) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(PyErr::fetch(obj.py()))
-    }
-}
+/// Going through per-node `HConfigChild` handles would allocate one Python
+/// object per line and then pay five attribute round-trips on each of them.
+fn dump_rows(py: Python<'_>, base: &PyHConfigBase) -> PyResult<Vec<DumpRow>> {
+    let tree = base.read_tree()?;
+    // Every node under the root becomes one row, so the arena's own length is
+    // an upper bound on the row count. Calling `all_children` purely to size
+    // this would walk the whole tree an extra time and allocate a `Vec` to
+    // throw away.
+    let mut rows = Vec::with_capacity(tree.storage_len());
+    // Tags and comments are empty on the overwhelming majority of lines.
+    // Frozensets are immutable, so one shared instance can back every such
+    // line instead of allocating two throwaway objects per line.
+    let empty_set: Py<PyAny> = PyFrozenSet::empty(py)?.into_any().unbind();
+    let node_ids = tree.all_children_sorted(base.node_id);
+    // `Tree::tags` re-walks every subtree, so skip it entirely when no
+    // dumped node carries a tag (every union would be empty anyway).
+    let any_tags = node_ids.iter().any(|&id| !tree[id].tags().is_empty());
+    for node_id in node_ids {
+        let node = &tree[node_id];
+        // v3 dumped the recursive union of a node's own tags with its
+        // descendants', which is what `Tree::tags` computes.
+        let node_tags = if any_tags {
+            tree.tags(node_id)
+        } else {
+            BTreeSet::new()
+        };
+        let tags = if node_tags.is_empty() {
+            empty_set.clone_ref(py)
+        } else {
+            PyFrozenSet::new(py, node_tags.iter())?.into_any().unbind()
+        };
 
-/// Allocates an uninitialised instance of `ty`, equivalent to `object.__new__(ty)`.
-///
-/// `dump()` mints one model per configuration line, and routing each allocation
-/// through the Python-level `object.__new__` costs a bound-method lookup, an
-/// argument tuple, and a full call dispatch. `tp_new` is the implementation that
-/// call ultimately reaches.
-///
-/// # Safety
-///
-/// `ty` comes from a live `Bound` handle and the GIL is held for the duration of
-/// the call, so the pointer is valid. A null return means `CPython` has set the
-/// error indicator, which is converted back into a `PyErr`.
-#[allow(unsafe_code)]
-fn generic_new<'py>(ty: &Bound<'py, PyType>) -> PyResult<Bound<'py, PyAny>> {
-    let py = ty.py();
-    // SAFETY: `ty` is a live type object and the GIL is held, so the pointer is
-    // valid for the duration of the call. A null return means CPython has set the
-    // error indicator, which is converted back into a `PyErr`.
-    let obj = unsafe {
-        pyo3::ffi::PyType_GenericNew(
-            ty.as_ptr().cast(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    // SAFETY: `PyType_GenericNew` returns a new strong reference on success and
-    // null on failure; both cases are handled by `from_owned_ptr_or_err`.
-    unsafe { Bound::from_owned_ptr_or_err(py, obj) }
+        let comments = if node.comments().is_empty() {
+            empty_set.clone_ref(py)
+        } else {
+            PyFrozenSet::new(py, node.comments().iter())?
+                .into_any()
+                .unbind()
+        };
+
+        rows.push((
+            tree.depth(node_id),
+            PyString::new(py, &node.text).into_any().unbind(),
+            tags,
+            comments,
+            node.new_in_config,
+        ));
+    }
+    Ok(rows)
 }
 
 /// Wraps `tree` in a new `HConfig`.
@@ -1187,90 +1179,47 @@ impl PyHConfig {
         let dump_line_cls = models_mod.getattr("DumpLine")?;
         let dump_cls = models_mod.getattr("Dump")?;
 
-        // Read node state straight out of the arena. Going through per-node
-        // `HConfigChild` handles would allocate one Python object per line and
-        // then pay five attribute round-trips on each of them.
-        let ordered: Vec<DumpRow> = {
-            let tree = base.read_tree()?;
-            // Every node under the root becomes one row, so the arena's own length is
-            // an upper bound on the row count. Calling `all_children` purely to size
-            // this would walk the whole tree an extra time and allocate a `Vec` to
-            // throw away.
-            let mut rows = Vec::with_capacity(tree.storage_len());
-            // Tags and comments are empty on the overwhelming majority of lines.
-            // Frozensets are immutable, so one shared instance can back every such
-            // line instead of allocating two throwaway objects per line.
-            let empty_set: Py<PyAny> = PyFrozenSet::empty(py)?.into_any().unbind();
-            for node_id in tree.all_children_sorted(base.node_id) {
-                let node = &tree[node_id];
-                // v3 dumped the recursive union of a node's own tags with its
-                // descendants', which is what `Tree::tags` computes.
-                let node_tags = tree.tags(node_id);
-                let tags = if node_tags.is_empty() {
-                    empty_set.clone_ref(py)
-                } else {
-                    PyFrozenSet::new(py, node_tags.iter())?.into_any().unbind()
-                };
-
-                let comments = if node.comments().is_empty() {
-                    empty_set.clone_ref(py)
-                } else {
-                    PyFrozenSet::new(py, node.comments().iter())?
-                        .into_any()
-                        .unbind()
-                };
-
-                rows.push((
-                    tree.depth(node_id),
-                    PyString::new(py, &node.text).into_any().unbind(),
-                    tags,
-                    comments,
-                    node.new_in_config,
-                ));
-            }
-            rows
-        };
+        let ordered = dump_rows(py, base)?;
 
         // Populate each model's slots directly rather than calling `DumpLine(...)`
         // or `model_construct`. Both re-derive per-field metadata on every call and
         // dominate the runtime at tens of thousands of lines; every value here is
         // already the correct type because it came from the tree's own typed state.
+        //
+        // Pydantic's `BaseModel` overrides `__setattr__`, so the field dict and the
+        // other slots are assigned through the member descriptors' bound `__set__`.
+        // Each per-line pass runs as a C-level `map` drained by a zero-length
+        // `deque`, which avoids building an argument tuple from Rust per call.
         let builtins = py.import("builtins")?;
         let object_new = builtins.getattr("object")?.getattr("__new__")?;
-        let line_field_names = ["depth", "text", "tags", "comments", "new_in_config"];
+        let map = builtins.getattr("map")?;
+        let set_type = builtins.getattr("set")?;
+        let repeat = py.import("itertools")?.getattr("repeat")?;
+        let deque = py.import("collections")?.getattr("deque")?;
+        let base_model_dict = py
+            .import("pydantic")?
+            .getattr("BaseModel")?
+            .getattr("__dict__")?;
+        let slot_setter = |name: &str| -> PyResult<Bound<'_, PyAny>> {
+            base_model_dict.get_item(name)?.getattr("__set__")
+        };
+        let set_dict = slot_setter("__dict__")?;
+        let set_fields_set = slot_setter("__pydantic_fields_set__")?;
+        let set_extra = slot_setter("__pydantic_extra__")?;
+        let set_private = slot_setter("__pydantic_private__")?;
         let none = py.None().into_bound(py);
-
-        // Hoist everything that is identical on every line: the attribute names,
-        // the single-element argument tuple handed to `object.__new__`, and the
-        // interned field-name keys used to build each instance's `__dict__`.
-        let n_dict = PyString::intern(py, "__dict__").into_any();
-        let n_fields_set = PyString::intern(py, "__pydantic_fields_set__").into_any();
-        let n_extra = PyString::intern(py, "__pydantic_extra__").into_any();
-        let n_private = PyString::intern(py, "__pydantic_private__").into_any();
         let k_depth = PyString::intern(py, "depth");
         let k_text = PyString::intern(py, "text");
         let k_tags = PyString::intern(py, "tags");
         let k_comments = PyString::intern(py, "comments");
         let k_new_in_config = PyString::intern(py, "new_in_config");
-        let k_copy = PyString::intern(py, "copy");
         let py_false = false.into_pyobject(py)?.to_owned().into_any();
         let py_true = true.into_pyobject(py)?.to_owned().into_any();
 
-        // Copying a template dict that already holds all five keys keeps every
-        // instance's `__dict__` on the "replace an existing key" path, which skips
-        // the insert and table-resize work an empty dict pays on each line.
-        let template = PyDict::new(py);
-        template.set_item(&k_depth, 0usize)?;
-        template.set_item(&k_text, "")?;
-        template.set_item(&k_tags, &none)?;
-        template.set_item(&k_comments, &none)?;
-        template.set_item(&k_new_in_config, &py_false)?;
-        let template_fields_set = PySet::new(py, line_field_names.iter())?;
-
-        let line_type = dump_line_cls.cast::<PyType>()?;
-        let mut lines = Vec::with_capacity(ordered.len());
+        let count = ordered.len();
+        let mut field_dicts = Vec::with_capacity(count);
         for (depth, text, tags, comments, new_in_config) in ordered {
-            let fields = template.copy()?;
+            let fields = PyDict::new(py);
             fields.set_item(&k_depth, depth)?;
             fields.set_item(&k_text, text)?;
             fields.set_item(&k_tags, tags)?;
@@ -1279,33 +1228,38 @@ impl PyHConfig {
                 &k_new_in_config,
                 if new_in_config { &py_true } else { &py_false },
             )?;
-
-            let line = generic_new(line_type)?;
-            generic_setattr(&line, &n_dict, fields.as_any())?;
-            // pydantic's `model_copy(update=...)` calls `.update()` on this, so it
-            // has to be a fresh mutable set rather than a shared frozenset.
-            // Copying a pre-allocated template set avoids string hashing overhead.
-            generic_setattr(
-                &line,
-                &n_fields_set,
-                template_fields_set.call_method0(&k_copy)?.as_any(),
-            )?;
-            generic_setattr(&line, &n_extra, &none)?;
-            generic_setattr(&line, &n_private, &none)?;
-            lines.push(line);
+            field_dicts.push(fields);
         }
-
-        let dump_fields = PyDict::new(py);
-        dump_fields.set_item("lines", PyTuple::new(py, lines)?)?;
-        let dump_obj = object_new.call1((&dump_cls,))?;
-        generic_setattr(&dump_obj, &n_dict, dump_fields.as_any())?;
-        generic_setattr(
-            &dump_obj,
-            &n_fields_set,
-            PySet::new(py, ["lines"].iter())?.as_any(),
+        let field_dicts = PyList::new(py, field_dicts)?;
+        // pydantic's `model_copy(update=...)` calls `.update()` on the fields set,
+        // so every line gets its own mutable copy of this template.
+        let fields_template = PySet::new(
+            py,
+            [&k_depth, &k_text, &k_tags, &k_comments, &k_new_in_config],
         )?;
-        generic_setattr(&dump_obj, &n_extra, &none)?;
-        generic_setattr(&dump_obj, &n_private, &none)?;
+
+        let lines = PyList::empty(py);
+        lines.call_method1(
+            "extend",
+            (map.call1((&object_new, repeat.call1((&dump_line_cls, count))?))?,),
+        )?;
+        let drain = |iterator: Bound<'_, PyAny>| deque.call1((iterator, 0)).map(drop);
+        drain(map.call1((&set_dict, &lines, &field_dicts))?)?;
+        drain(map.call1((
+            &set_fields_set,
+            &lines,
+            map.call1((&set_type, repeat.call1((&fields_template, count))?))?,
+        ))?)?;
+        drain(map.call1((&set_extra, &lines, repeat.call1((&none, count))?))?)?;
+        drain(map.call1((&set_private, &lines, repeat.call1((&none, count))?))?)?;
+
+        let dump_obj = object_new.call1((&dump_cls,))?;
+        let dump_fields = PyDict::new(py);
+        dump_fields.set_item("lines", lines.to_tuple())?;
+        set_dict.call1((&dump_obj, dump_fields))?;
+        set_fields_set.call1((&dump_obj, PySet::new(py, ["lines"])?))?;
+        set_extra.call1((&dump_obj, &none))?;
+        set_private.call1((&dump_obj, &none))?;
         Ok(dump_obj.unbind())
     }
 

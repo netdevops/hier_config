@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unsafe UTF-8 fast path was rejected. Subclasses and invalid items keep their
   extraction and error messages; the smaller fast-load margin is an accepted
   benchmark repeatability caveat, with the 1.1x assertion unchanged.
+- Remove the inherited `unsafe` `generic_setattr` / `generic_new` dump helpers:
+  the Python binding now contains no `unsafe` code. `dump()` builds models
+  through Pydantic's slot descriptors in batched C-level passes and skips the
+  recursive tag union when no dumped node is tagged. Dump output and equality
+  are unchanged, and the existing 0.53-unit dump ceiling still passes.
 - Restore `pytest-benchmark` as a development-only dependency for the
   plugin-based benchmarks in `tests/benchmarks/test_perf_benchmark.py`.
 - Copy cross-tree subtrees and merge stock configs natively, sharing unchanged
