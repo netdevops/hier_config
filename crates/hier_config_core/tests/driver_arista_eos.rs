@@ -39,7 +39,7 @@ router bgp 65001
 ";
     let tree = Tree::from_str(Platform::AristaEos, raw).unwrap();
     for id in tree.all_children(tree.root) {
-        let text = tree.arena[id].text.as_ref();
+        let text = tree[id].text.as_ref();
         let exit = tree.sectional_exit(id);
         match text {
             "router bgp 65001" => assert_eq!(exit.as_deref(), Some("exit")),

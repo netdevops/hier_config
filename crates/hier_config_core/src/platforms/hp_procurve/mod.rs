@@ -138,9 +138,9 @@ fn fixup_hp_procurve_aaa_port_access_fixup(tree: &mut Tree) {
     let re =
         crate::regex_cache::regex(r"^aaa port-access (authenticator|mac-based) [0-9,/\-Ttrk]+$")
             .expect("static pattern is valid");
-    let root_children = tree.arena[tree.root].children.as_slice().to_vec();
+    let root_children = tree[tree.root].children.as_slice().to_vec();
     for child_id in root_children {
-        let text = Arc::<str>::clone(&tree.arena[child_id].text);
+        let text = Arc::<str>::clone(&tree[child_id].text);
         if re.is_match(&text) {
             let words: Vec<&str> = text.split_whitespace().collect();
             if words.len() >= 4
@@ -158,12 +158,12 @@ fn fixup_hp_procurve_aaa_port_access_fixup(tree: &mut Tree) {
 }
 
 fn fixup_hp_procurve_device_profile(tree: &mut Tree) {
-    let root_children = tree.arena[tree.root].children.as_slice().to_vec();
+    let root_children = tree[tree.root].children.as_slice().to_vec();
     for dp_id in root_children {
-        if tree.arena[dp_id].text.starts_with("device-profile name ") {
-            let dp_children = tree.arena[dp_id].children.as_slice().to_vec();
+        if tree[dp_id].text.starts_with("device-profile name ") {
+            let dp_children = tree[dp_id].children.as_slice().to_vec();
             for sub_id in dp_children {
-                let text = Arc::<str>::clone(&tree.arena[sub_id].text);
+                let text = Arc::<str>::clone(&tree[sub_id].text);
                 if text.starts_with("tagged-vlan ") {
                     let words: Vec<&str> = text.split_whitespace().collect();
                     if words.len() >= 2
@@ -184,9 +184,9 @@ fn fixup_hp_procurve_device_profile(tree: &mut Tree) {
 }
 
 fn fixup_hp_procurve_vlan(tree: &mut Tree) {
-    let root_children = tree.arena[tree.root].children.as_slice().to_vec();
+    let root_children = tree[tree.root].children.as_slice().to_vec();
     for vlan_id in root_children {
-        let vlan_text = Arc::<str>::clone(&tree.arena[vlan_id].text);
+        let vlan_text = Arc::<str>::clone(&tree[vlan_id].text);
         if vlan_text.starts_with("vlan ") {
             let words: Vec<&str> = vlan_text.split_whitespace().collect();
             if words.len() < 2 {
@@ -202,7 +202,7 @@ fn fixup_hp_procurve_vlan(tree: &mut Tree) {
                 let Some(sub_id) = first_child_starting_with(tree, vlan_id, prefix) else {
                     continue;
                 };
-                let text = Arc::<str>::clone(&tree.arena[sub_id].text);
+                let text = Arc::<str>::clone(&tree[sub_id].text);
                 let sub_words: Vec<&str> = text.split_whitespace().collect();
                 if sub_words.len() < 2 {
                     continue;
@@ -232,8 +232,8 @@ fn fixup_hp_procurve_vlan(tree: &mut Tree) {
 }
 
 fn first_child_starting_with(tree: &Tree, parent_id: NodeId, prefix: &str) -> Option<NodeId> {
-    tree.arena[parent_id]
+    tree[parent_id]
         .children
         .iter()
-        .find(|id| tree.arena[*id].text.starts_with(prefix))
+        .find(|id| tree[*id].text.starts_with(prefix))
 }

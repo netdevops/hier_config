@@ -102,32 +102,32 @@ fn test_fixup_vlan_transformation() {
         .get_child_by_text(tree.root, "vlan 80")
         .expect("vlan 80");
     assert!(
-        tree.arena[vlan_80]
+        tree[vlan_80]
             .children
             .iter()
-            .all(|id| !tree.arena[id].text.starts_with("untagged "))
+            .all(|id| !tree[id].text.starts_with("untagged "))
     );
     assert!(
-        tree.arena[vlan_80]
+        tree[vlan_80]
             .children
             .iter()
-            .all(|id| !tree.arena[id].text.starts_with("tagged "))
+            .all(|id| !tree[id].text.starts_with("tagged "))
     );
 
     let vlan_90 = tree
         .get_child_by_text(tree.root, "vlan 90")
         .expect("vlan 90");
     assert!(
-        tree.arena[vlan_90]
+        tree[vlan_90]
             .children
             .iter()
-            .all(|id| !tree.arena[id].text.starts_with("untagged "))
+            .all(|id| !tree[id].text.starts_with("untagged "))
     );
     assert!(
-        tree.arena[vlan_90]
+        tree[vlan_90]
             .children
             .iter()
-            .all(|id| !tree.arena[id].text.starts_with("no untagged "))
+            .all(|id| !tree[id].text.starts_with("no untagged "))
     );
 }
 

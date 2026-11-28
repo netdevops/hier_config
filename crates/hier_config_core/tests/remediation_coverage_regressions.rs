@@ -148,19 +148,17 @@ fn sectional_overwrite_ignores_nonsemantic_child_metadata() {
     )
     .unwrap();
     let mut intended = running.clone();
-    let section = intended.arena[intended.root]
+    let section = intended[intended.root]
         .children
         .get("ip access-list extended FILTER")
         .unwrap();
-    let leaf = intended.arena[section]
-        .children
-        .get("permit ip any any")
-        .unwrap();
-    intended.arena[leaf]
-        .comments_mut()
+    let leaf = intended[section].children.get("permit ip any any").unwrap();
+    intended
+        .comments_mut(leaf)
+        .unwrap()
         .insert("audited".to_owned());
-    intended.arena[leaf].order_weight = 100;
-    intended.arena[leaf].new_in_config = true;
+    intended.set_node_order_weight(leaf, 100);
+    intended.set_new_in_config(leaf, true);
     assert_eq!(
         running
             .config_to_get_to(&intended)
