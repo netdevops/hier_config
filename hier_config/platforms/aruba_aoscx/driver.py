@@ -36,8 +36,6 @@ def split_interface_vlan_trunk_allowed(config: HConfig) -> None:
                 vlan_ids = expand_range(spec)
             except ValueError:
                 continue
-            if not vlan_ids:
-                continue
             for vlan_id in vlan_ids:
                 interface.add_child(
                     f"vlan trunk allowed {vlan_id}",

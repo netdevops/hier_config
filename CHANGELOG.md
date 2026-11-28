@@ -9,6 +9,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Coverage-completion tests for native formats, tree guards, Unicode, views,
+  and Python boundary contracts, plus a coverage-gaps report. Restored
+  reference assertions cover banner error precedence, `from_strings` dump and
+  remediation parity, `splitlines` boundaries, `str`-subclass overrides,
+  per-platform driver deserialization, and copy/duplicate arena guards.
+- Final-stack string-load, future/rollback/scaling, render/dump, comparison and
+  merge benchmarks, with measured release-build results.
+- A Criterion benchmark harness for core workflows: `cargo bench -p hier_config_core --bench workflows`. `criterion` and `mimalloc` are dev-dependencies only.
+
+### Changed
+
+- Raise the Rust-core line coverage floor to 99% and Python statement coverage
+  to 100%. Simplify unreachable JSON-number and XML character-data handling
+  while preserving structured-format output and error contracts.
+- Borrow section names while converting hierarchical configs to set
+  commands, avoiding a `String` allocation per section with unchanged output.
+- Restore safe PyO3 `cast_exact` / `to_str` tuple loading: the experimental
+  unsafe UTF-8 fast path was rejected. Subclasses and invalid items keep their
+  extraction and error messages; the smaller fast-load margin is an accepted
+  benchmark repeatability caveat, with the 1.1x assertion unchanged.
+- Remove the inherited `unsafe` `generic_setattr` / `generic_new` dump helpers:
+  the Python binding now contains no `unsafe` code. `dump()` builds models
+  through Pydantic's slot descriptors in batched C-level passes and skips the
+  recursive tag union when no dumped node is tagged. Dump output and equality
+  are unchanged. Safe `dump()` measured 0.633 calibration units on the Linux
+  CI runner, above the 0.53 ceiling set for the removed unsafe helpers, so the
+  dump ceiling is deliberately raised to 0.70: keeping no `unsafe` code was
+  chosen over the faster unsafe construction path.
+- Restore `pytest-benchmark` as a development-only dependency for the
+  plugin-based benchmarks in `tests/benchmarks/test_perf_benchmark.py`.
+- Copy cross-tree subtrees and merge stock configs natively, sharing unchanged
+  text and computing recursive merge tags bottom-up. Render lines and dumps
+  without repeated ancestor/tag walks, and materialize traversal handles in
+  batches. Python signatures and dump shapes are unchanged; equal frozen
+  `Instance` records may share identity, while each node retains its own mutable
+  instance list. Subclass merge dispatch and same-tree copies remain supported.
+  See `docs/dev/benchmarks.md` for this layer's measurements against v3.7.0.
+- Speed up rule handling and remediation. Python driver rules are now
+  re-synced only when their content changes, and derived trees share the
+  synced rules. Compiled match regexes and lineage lookups are reused.
+  Remediation and diffs use positional matching and build deltas
+  incrementally. The duplicate Python pass that split VLAN lists on
+  ARUBA_AOSCX and CISCO_IOS was removed, because the core already performs
+  it. Tuples of exact `str` lines skip the general per-item type check.
+  Python signatures and custom-driver contracts are unchanged. See
+  `docs/dev/benchmarks.md` for measurements against v3.7.0.
+- Reduce Python loading overhead by passing built-in inputs to the native
+  fast loader and parsing workflow inputs concurrently. String splitting,
+  subclass iteration and running-config error precedence remain compatible.
+- Reduce parser overhead with fused line scanning, cached prepared substitutions,
+  bounded arena reservation, and a conservative prefilter for matching-only
+  backtracking regexes. A prefilter-proven nonmatch can now avoid an error that
+  previously hit the backtracking limit; possible matches still report limit
+  failures. Python signatures are unchanged. See `docs/dev/benchmarks.md` for
+  measurements against v3.7.0.
+- Faster parsing, remediation, `future()`, rollback and diffs. The 4.0 Python API is unchanged. Speedups over 4.0.0 are 1.1-2.0x, measured in `docs/dev/benchmarks.md`. Tree storage is now private to the core crate. Child lookup uses a `foldhash`-indexed map, and the arena reserves capacity before bulk inserts.
+
 ### Fixed
 
 - The v4 docs now match the 4.0.0 release. `all_children()` keeps its name, and `descendants()` does not exist. Install v4 without `--pre`, or pin `'hier-config<4'` to stay on v3. (#318)

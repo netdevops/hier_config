@@ -50,7 +50,7 @@ fn write_value(out: &mut String, value: &Value, indent: Option<usize>, depth: us
         Value::Null => out.push_str("null"),
         Value::Bool(true) => out.push_str("true"),
         Value::Bool(false) => out.push_str("false"),
-        Value::Number(number) => write_number(out, number),
+        Value::Number(number) => out.push_str(&number.to_string()),
         Value::String(text) => write_string(out, text),
         Value::Array(items) => {
             write_seq(out, items.iter().map(Entry::Item), indent, depth, '[', ']');
@@ -115,23 +115,6 @@ fn write_break(out: &mut String, indent: Option<usize>, depth: usize) {
             out.push(' ');
         }
     }
-}
-
-fn write_number(out: &mut String, number: &serde_json::Number) {
-    if let Some(float) = number.as_f64()
-        && !float.is_finite()
-    {
-        // `json.dumps` emits these bare tokens rather than failing.
-        out.push_str(if float.is_nan() {
-            "NaN"
-        } else if float > 0.0 {
-            "Infinity"
-        } else {
-            "-Infinity"
-        });
-        return;
-    }
-    out.push_str(&number.to_string());
 }
 
 fn write_string(out: &mut String, text: &str) {

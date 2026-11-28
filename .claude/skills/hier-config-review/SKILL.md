@@ -35,12 +35,12 @@ uv run --no-sync ./scripts/build.py pytest --coverage
 cargo fmt --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-features
-cargo llvm-cov --locked --package hier_config_core --fail-under-lines 47
+cargo llvm-cov --locked --package hier_config_core --fail-under-lines 99
 ```
 
 Source builds require Python 3.11+, a linker, and Rust meeting `Cargo.toml`'s
-MSRV (currently 1.98). Rebuild after Rust edits. Python coverage has a 95% floor;
-the separate Rust-core gate currently has a 47% floor. Never lower either gate.
+MSRV (currently 1.98). Rebuild after Rust edits. Python statement coverage has a
+100% floor; Rust-core line coverage has a 99% floor. Never lower either gate.
 The Rust rewrite ships in v4 in this repository; do not propose v5 or a separate
 repository as an implicit migration requirement.
 Also run the docs build — CI runs it unconditionally on every push/PR, not just when docs change:

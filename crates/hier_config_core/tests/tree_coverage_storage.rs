@@ -123,6 +123,39 @@ fn children_mapping_preserves_first_duplicate_through_mutations() {
 }
 
 #[test]
+fn children_index_keeps_first_occurrence_as_it_grows_and_shrinks() {
+    let mut arena = Arena::new();
+    let mut children = Children::new();
+    let mut first = Vec::new();
+    for i in 0..40 {
+        let text = format!("line {i}");
+        let id = arena.insert(Node::new(&text, None));
+        children.append(&arena[id].text, id, true);
+        first.push(id);
+        let again = arena.insert(Node::new(&text, None));
+        children.append(&arena[again].text, again, true);
+        assert_eq!(children.get(&text), Some(id));
+        for (j, &expected) in first.iter().enumerate() {
+            assert_eq!(children.get(&format!("line {j}")), Some(expected));
+        }
+    }
+    assert!(!children.contains("line 40"));
+    assert_eq!(children.keys().count(), 40);
+
+    for &id in &first[..36] {
+        children.delete_by_id(id, &arena);
+    }
+    assert_eq!(children.keys().count(), 40);
+    assert_ne!(children.get("line 0"), Some(first[0]));
+    for (j, &kept) in first.iter().enumerate().skip(36) {
+        assert_eq!(children.get(&format!("line {j}")), Some(kept));
+    }
+    let mut keys: Vec<&str> = children.keys().collect();
+    keys.sort_unstable();
+    assert_eq!(keys.len(), 40);
+}
+
+#[test]
 fn children_missing_mutations_leave_collection_unchanged() {
     let mut arena = Arena::new();
     let id = arena.insert(Node::new("child", None));
@@ -264,4 +297,104 @@ fn node_equality_compares_effective_fields_and_clone_metadata_is_independent() {
     clone.tags_mut().insert("b".into());
     assert_eq!(decorated.tags(), &BTreeSet::from(["a".into()]));
     assert_eq!(clone.tags(), &BTreeSet::from(["a".into(), "b".into()]));
+}
+
+fn texts(arena: &mut Arena<Node>, count: usize, prefix: &str) -> Vec<NodeId> {
+    (0..count)
+        .map(|i| arena.insert(Node::new(&format!("{prefix}{i}"), None)))
+        .collect()
+}
+
+#[test]
+fn children_index_stays_exact_across_small_and_large_sizes() {
+    for count in [1, 7, 8, 9, 17, 40] {
+        let mut arena = Arena::new();
+        let ids = texts(&mut arena, count, "line ");
+        let duplicate = arena.insert(Node::new("line 0", None));
+        let mut children = Children::new();
+        for &id in &ids {
+            children.append(&arena[id].text, id, true);
+        }
+        children.append(&arena[duplicate].text, duplicate, true);
+        for (i, &id) in ids.iter().enumerate() {
+            assert_eq!(children.get(&format!("line {i}")), Some(id), "{count}");
+        }
+        assert!(!children.contains("line"));
+        let mut keys: Vec<_> = children.keys().map(str::to_owned).collect();
+        keys.sort_unstable();
+        let mut expected: Vec<_> = (0..count).map(|i| format!("line {i}")).collect();
+        expected.sort_unstable();
+        assert_eq!(keys, expected);
+
+        // Representation never leaks into equality, cloning or serialisation.
+        let mut rebuilt = children.clone();
+        rebuilt.rebuild_mapping(&arena);
+        assert_eq!(rebuilt, children);
+        let json = serde_json::to_value(&children).unwrap();
+        assert_eq!(json["mapping"].as_object().unwrap().len(), count);
+        let restored: Children = serde_json::from_value(json).unwrap();
+        assert_eq!(restored, children);
+        assert_eq!(restored.get("line 0"), Some(ids[0]));
+
+        children.delete_by_id(ids[0], &arena);
+        assert_eq!(children.get("line 0"), Some(duplicate));
+        assert_ne!(children, rebuilt);
+    }
+}
+
+#[test]
+fn children_equality_ignores_index_insertion_order() {
+    let mut arena = Arena::new();
+    let ids = texts(&mut arena, 3, "x");
+    let mut forward = Children::new();
+    for &id in &ids {
+        forward.append(&arena[id].text, id, true);
+    }
+    let mut reordered = Children::new();
+    for &id in &ids {
+        reordered.append(&arena[id].text, id, false);
+    }
+    reordered.rebuild_mapping(&arena);
+    assert_eq!(forward, reordered);
+    let mut unindexed = Children::new();
+    for &id in &ids {
+        unindexed.append(&arena[id].text, id, false);
+    }
+    assert_ne!(forward, unindexed);
+}
+
+#[test]
+fn children_compare_and_serialize_the_same_whether_empty_or_populated() {
+    let empty = Children::new();
+    let mut emptied = Children::new();
+    let text: Arc<str> = Arc::from("child");
+    let child = NodeId {
+        index: 3,
+        generation: 1,
+    };
+    emptied.append(&text, child, true);
+    assert_ne!(empty, emptied);
+    let wire = serde_json::to_string(&emptied).unwrap();
+    assert_eq!(
+        wire,
+        r#"{"data":[{"index":3,"generation":1}],"mapping":{"child":{"index":3,"generation":1}}}"#
+    );
+    let back: Children = serde_json::from_str(&wire).unwrap();
+    assert_eq!(back, emptied);
+    assert_eq!(back.get("child"), Some(child));
+    emptied.clear();
+    assert_eq!(empty, emptied);
+    let mut leaf = Children::new();
+    leaf.delete_by_id(child, &Arena::new());
+    assert_eq!(leaf, empty);
+    assert_eq!(serde_json::to_string(&empty).unwrap(), r#"{"data":[]}"#);
+    assert_eq!(
+        serde_json::from_str::<Children>(r#"{"data":[]}"#).unwrap(),
+        empty
+    );
+    assert!(
+        empty.as_slice().is_empty()
+            && empty.get("child").is_none()
+            && empty.keys().next().is_none()
+    );
 }

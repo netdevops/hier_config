@@ -7,6 +7,7 @@ use hier_config_core::models::{Dump, DumpLine};
 use hier_config_core::{Platform, Tree};
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedStr;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple, PyType};
 use pyo3::{PyTraverseError, PyVisit};
 
@@ -132,72 +133,69 @@ impl PyHConfig {
 
 type DumpRow = (usize, Py<PyAny>, Py<PyAny>, Py<PyAny>, bool);
 
-/// `object.__setattr__(obj, name, value)` without the Python-level call.
+/// Reads every dumped node's state straight out of the arena.
 ///
-/// Pydantic's `BaseModel` overrides `__setattr__`, so populating an instance's
-/// slots has to go through `object`'s implementation. Calling it as a bound
-/// method allocates an argument tuple per assignment; `Py<PyAny>_GenericSetAttr`
-/// *is* that implementation and takes its arguments directly.
-///
-/// # Safety
-///
-/// The three pointers come from live `Bound` handles, so they are valid and the
-/// GIL is held for the duration of the call. A non-zero return means `CPython`
-/// has
-/// set the error indicator, which is converted back into a `PyErr`.
-#[allow(unsafe_code)]
-fn generic_setattr(
-    obj: &Bound<'_, PyAny>,
-    name: &Bound<'_, PyAny>,
-    value: &Bound<'_, PyAny>,
-) -> PyResult<()> {
-    // SAFETY: The three pointers come from live `Bound` handles, so they are
-    // valid and the GIL is held for the duration of the call. A non-zero return
-    // means CPython has set the error indicator, which is converted back to PyErr.
-    let rc =
-        unsafe { pyo3::ffi::PyObject_GenericSetAttr(obj.as_ptr(), name.as_ptr(), value.as_ptr()) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(PyErr::fetch(obj.py()))
+/// Going through per-node `HConfigChild` handles would allocate one Python
+/// object per line and then pay five attribute round-trips on each of them.
+fn dump_rows(py: Python<'_>, base: &PyHConfigBase) -> PyResult<Vec<DumpRow>> {
+    let tree = base.read_tree()?;
+    // Every node under the root becomes one row, so the arena's own length is
+    // an upper bound on the row count. Calling `all_children` purely to size
+    // this would walk the whole tree an extra time and allocate a `Vec` to
+    // throw away.
+    let mut rows = Vec::with_capacity(tree.storage_len());
+    // Tags and comments are empty on the overwhelming majority of lines.
+    // Frozensets are immutable, so one shared instance can back every such
+    // line instead of allocating two throwaway objects per line.
+    let empty_set: Py<PyAny> = PyFrozenSet::empty(py)?.into_any().unbind();
+    let node_ids = tree.all_children_sorted(base.node_id);
+    // `Tree::tags` re-walks every subtree, so skip it entirely when no
+    // dumped node carries a tag (every union would be empty anyway).
+    let any_tags = node_ids.iter().any(|&id| !tree[id].tags().is_empty());
+    for node_id in node_ids {
+        let node = &tree[node_id];
+        // v3 dumped the recursive union of a node's own tags with its
+        // descendants', which is what `Tree::tags` computes.
+        let node_tags = if any_tags {
+            tree.tags(node_id)
+        } else {
+            BTreeSet::new()
+        };
+        let tags = if node_tags.is_empty() {
+            empty_set.clone_ref(py)
+        } else {
+            PyFrozenSet::new(py, node_tags.iter())?.into_any().unbind()
+        };
+
+        let comments = if node.comments().is_empty() {
+            empty_set.clone_ref(py)
+        } else {
+            PyFrozenSet::new(py, node.comments().iter())?
+                .into_any()
+                .unbind()
+        };
+
+        rows.push((
+            tree.depth(node_id),
+            PyString::new(py, &node.text).into_any().unbind(),
+            tags,
+            comments,
+            node.new_in_config,
+        ));
     }
+    Ok(rows)
 }
 
-/// Allocates an uninitialised instance of `ty`, equivalent to `object.__new__(ty)`.
+/// Wraps `tree` in a new `HConfig`.
 ///
-/// `dump()` mints one model per configuration line, and routing each allocation
-/// through the Python-level `object.__new__` costs a bound-method lookup, an
-/// argument tuple, and a full call dispatch. `tp_new` is the implementation that
-/// call ultimately reaches.
-///
-/// # Safety
-///
-/// `ty` comes from a live `Bound` handle and the GIL is held for the duration of
-/// the call, so the pointer is valid. A null return means `CPython` has set the
-/// error indicator, which is converted back into a `PyErr`.
-#[allow(unsafe_code)]
-fn generic_new<'py>(ty: &Bound<'py, PyType>) -> PyResult<Bound<'py, PyAny>> {
-    let py = ty.py();
-    // SAFETY: `ty` is a live type object and the GIL is held, so the pointer is
-    // valid for the duration of the call. A null return means CPython has set the
-    // error indicator, which is converted back into a `PyErr`.
-    let obj = unsafe {
-        pyo3::ffi::PyType_GenericNew(
-            ty.as_ptr().cast(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    // SAFETY: `PyType_GenericNew` returns a new strong reference on success and
-    // null on failure; both cases are handled by `from_owned_ptr_or_err`.
-    unsafe { Bound::from_owned_ptr_or_err(py, obj) }
-}
-
+/// `rules_from` names the tree whose Rust rules `tree` was built with, so the
+/// new tree can reuse that tree's sync instead of serialising the rules again.
 pub(crate) fn create_py_hconfig(
     py: Python<'_>,
     tree: Tree,
     platform: Platform,
     driver_obj: Py<PyAny>,
+    rules_from: Option<&SharedTree>,
 ) -> PyResult<Py<PyHConfig>> {
     let root_id = tree.root;
     let shared_tree = Arc::new(SharedTree::new(tree, platform));
@@ -206,7 +204,10 @@ pub(crate) fn create_py_hconfig(
     // attributes declared on the class, so `driver.rules` may be missing
     // entirely. The stale check tolerates that and leaves the platform
     // defaults in place instead of failing construction.
-    shared_tree.sync_rules_if_stale(py)?;
+    match rules_from {
+        Some(source) => shared_tree.sync_rules_from(py, source)?,
+        None => shared_tree.sync_rules_if_stale(py)?,
+    }
     let hconfig = Py::new(
         py,
         (
@@ -371,8 +372,30 @@ impl PyHConfig {
         let py = slf.py();
         let slf_obj = slf.into_py_any(py)?;
         let slf_bound = slf_obj.bind(py);
+        // A stock `HConfig` has no `add_deep_copy_of` override to honour, so a
+        // stock source from another tree is merged natively, child by child.
+        let native_target = slf_bound
+            .cast_exact::<Self>()
+            .ok()
+            .map(|target| Arc::clone(&target.as_super().borrow().tree));
 
         let merge_single = |other_obj: &Bound<'_, PyAny>| -> PyResult<()> {
+            if let Some(target_tree) = &native_target
+                && let Ok(source) = other_obj.cast_exact::<Self>()
+            {
+                let source_tree = Arc::clone(&source.as_super().borrow().tree);
+                if !Arc::ptr_eq(target_tree, &source_tree) {
+                    let target = slf_bound.cast::<PyHConfigBase>()?.borrow();
+                    let child_ids: Vec<_> = {
+                        let tree = source_tree.tree.read_py()?;
+                        tree[tree.root].children.iter().collect()
+                    };
+                    for child_id in child_ids {
+                        target.add_deep_copy_from(py, &source_tree, child_id, true)?;
+                    }
+                    return Ok(());
+                }
+            }
             let children = other_obj.getattr("children")?;
             for child in children.try_iter()? {
                 let child_item = child?;
@@ -432,8 +455,9 @@ impl PyHConfig {
     /// Mirrors [`Self::_load_native`] but applies only `per_line_sub` rules, matching
     /// the semantics of `get_hconfig_fast_load`.
     ///
-    /// `lines` may be a single `str` — which is split on line boundaries in Rust,
-    /// avoiding any per-line marshalling — or any iterable of `str`.
+    /// `lines` may be a single `str` — which is split in Rust on the same
+    /// boundaries as `str.splitlines()`, avoiding any per-line marshalling — or any
+    /// iterable of `str`.
     ///
     /// # Errors
     ///
@@ -450,52 +474,70 @@ impl PyHConfig {
         let base: &PyHConfigBase = slf.as_ref();
         let shared = Arc::clone(&base.tree);
 
-        // The parse runs without the GIL, so the text has to be copied out of Python
-        // memory first.
-        let (buf, spans) = if let Ok(text) = lines.cast::<PyString>() {
-            // A single string only needs one copy; splitting happens Rust-side.
-            (text.to_str()?.to_owned(), None)
+        // Tuple items cannot change while the tuple is alive, even without the GIL.
+        if let Ok(tuple) = lines.cast::<PyTuple>() {
+            // Exact `str` items, by far the common case, need only a type-pointer
+            // comparison; the general extraction also accepts `str` subclasses.
+            let len = tuple.len();
+            let mut exact = Vec::with_capacity(len);
+            for item in tuple.iter_borrowed() {
+                let Ok(item) = item.cast_exact::<PyString>() else {
+                    break;
+                };
+                exact.push(item);
+            }
+            let mut borrowed = Vec::with_capacity(len);
+            if exact.len() == len {
+                for item in &exact {
+                    borrowed.push(item.to_str()?);
+                }
+            } else {
+                for item in tuple.iter_borrowed() {
+                    borrowed.push(item.extract::<&str>()?);
+                }
+            }
+            return py.detach(move || {
+                let mut tree = shared.tree.write_py()?;
+                hier_config_core::parser::load_fast(&mut tree, borrowed, run_post_load)
+                    .map_err(to_py_err)
+            });
+        }
+
+        // Mutable iterables need owning references while the GIL is released.
+        let (backed, split_text) = if let Ok(text) = lines.cast::<PyString>() {
+            (vec![PyBackedStr::try_from(text.clone())?], true)
         } else {
-            // For a sequence, pack every line into one contiguous buffer plus offsets
-            // rather than a Vec<String>: a large config is tens of thousands of lines,
-            // and one allocation beats one per line. Offsets rather than a joined
-            // string keep lines that themselves contain a newline intact.
-            let mut buf = String::new();
-            let mut spans: Vec<(usize, usize)> = Vec::new();
-            let mut push = |line: &Bound<'_, PyAny>| -> PyResult<()> {
-                let start = buf.len();
-                buf.push_str(line.cast::<PyString>()?.to_str()?);
-                spans.push((start, buf.len()));
+            let list = lines.cast::<PyList>();
+            let mut backed = Vec::with_capacity(list.as_ref().map_or(0, |list| list.len()));
+            let mut push = |line: Bound<'_, PyAny>| -> PyResult<()> {
+                backed.push(PyBackedStr::try_from(line.cast_into::<PyString>()?)?);
                 Ok(())
             };
-            // A list or tuple is by far the common case and can be walked by index,
-            // which skips constructing a Python iterator and calling `__next__` once
-            // per line.
-            if let Ok(list) = lines.cast::<PyList>() {
+            if let Ok(list) = list {
                 for line in list {
-                    push(&line)?;
-                }
-            } else if let Ok(tuple) = lines.cast::<PyTuple>() {
-                for line in tuple {
-                    push(&line)?;
+                    push(line)?;
                 }
             } else {
                 for line in lines.try_iter()? {
-                    push(&line?)?;
+                    push(line?)?;
                 }
             }
-            (buf, Some(spans))
+            (backed, false)
         };
 
-        py.detach(move || {
-            let borrowed: Vec<&str> = match &spans {
-                Some(spans) => spans.iter().map(|&(s, e)| &buf[s..e]).collect(),
-                None => buf.lines().collect(),
-            };
-            let mut tree = shared.tree.write_py()?;
-            hier_config_core::parser::load_fast(&mut tree, &borrowed, run_post_load)
+        let (result, backed) = py.detach(move || {
+            let result = shared.tree.write_py().and_then(|mut tree| {
+                if split_text {
+                    hier_config_core::parser::load_fast_text(&mut tree, &backed[0], run_post_load)
+                } else {
+                    hier_config_core::parser::load_fast(&mut tree, &backed, run_post_load)
+                }
                 .map_err(to_py_err)
-        })
+            });
+            (result, backed)
+        });
+        drop(backed);
+        result
     }
 
     /// Reads and parses an on-disk config file into this tree inside a single FFI call.
@@ -682,6 +724,7 @@ impl PyHConfig {
             delta_tree,
             base.tree.platform,
             slf.driver_obj.clone_ref(py),
+            Some(&base.tree),
         )?;
         Ok(hconfig.into_any())
     }
@@ -762,6 +805,7 @@ impl PyHConfig {
                 delta_tree,
                 base.tree.platform,
                 slf.driver_obj.clone_ref(py),
+                Some(&base.tree),
             )?;
             Ok(hconfig.into_any())
         }
@@ -819,7 +863,7 @@ impl PyHConfig {
         let fut_root = fut_tree.root;
         let shared_tree = Arc::new(SharedTree::new(fut_tree, base.tree.platform));
         shared_tree.set_driver(slf.driver_obj.clone_ref(py))?;
-        shared_tree.sync_rules(py)?;
+        shared_tree.sync_rules_from(py, &base.tree)?;
         let hconfig = Py::new(
             py,
             (
@@ -866,7 +910,7 @@ impl PyHConfig {
         let cloned_root = cloned_tree.root;
         let shared_tree = Arc::new(SharedTree::new(cloned_tree, base.tree.platform));
         shared_tree.set_driver(slf.driver_obj.clone_ref(py))?;
-        shared_tree.sync_rules(py)?;
+        shared_tree.sync_rules_from(py, &base.tree)?;
         let hconfig = Py::new(
             py,
             (
@@ -905,7 +949,7 @@ impl PyHConfig {
             tree.with_tags(&tag_set).map_err(to_py_err)?
         };
 
-        let new_conf = create_py_hconfig(py, new_tree, platform, driver)?;
+        let new_conf = create_py_hconfig(py, new_tree, platform, driver, Some(&slf_base.tree))?;
         Ok(new_conf.into_any())
     }
 
@@ -1135,90 +1179,47 @@ impl PyHConfig {
         let dump_line_cls = models_mod.getattr("DumpLine")?;
         let dump_cls = models_mod.getattr("Dump")?;
 
-        // Read node state straight out of the arena. Going through per-node
-        // `HConfigChild` handles would allocate one Python object per line and
-        // then pay five attribute round-trips on each of them.
-        let ordered: Vec<DumpRow> = {
-            let tree = base.read_tree()?;
-            // Every node under the root becomes one row, so the arena's own length is
-            // an upper bound on the row count. Calling `all_children` purely to size
-            // this would walk the whole tree an extra time and allocate a `Vec` to
-            // throw away.
-            let mut rows = Vec::with_capacity(tree.arena.len());
-            // Tags and comments are empty on the overwhelming majority of lines.
-            // Frozensets are immutable, so one shared instance can back every such
-            // line instead of allocating two throwaway objects per line.
-            let empty_set: Py<PyAny> = PyFrozenSet::empty(py)?.into_any().unbind();
-            for node_id in tree.all_children_sorted(base.node_id) {
-                let node = &tree.arena[node_id];
-                // v3 dumped the recursive union of a node's own tags with its
-                // descendants', which is what `Tree::tags` computes.
-                let node_tags = tree.tags(node_id);
-                let tags = if node_tags.is_empty() {
-                    empty_set.clone_ref(py)
-                } else {
-                    PyFrozenSet::new(py, node_tags.iter())?.into_any().unbind()
-                };
-
-                let comments = if node.comments().is_empty() {
-                    empty_set.clone_ref(py)
-                } else {
-                    PyFrozenSet::new(py, node.comments().iter())?
-                        .into_any()
-                        .unbind()
-                };
-
-                rows.push((
-                    tree.depth(node_id),
-                    PyString::new(py, &node.text).into_any().unbind(),
-                    tags,
-                    comments,
-                    node.new_in_config,
-                ));
-            }
-            rows
-        };
+        let ordered = dump_rows(py, base)?;
 
         // Populate each model's slots directly rather than calling `DumpLine(...)`
         // or `model_construct`. Both re-derive per-field metadata on every call and
         // dominate the runtime at tens of thousands of lines; every value here is
         // already the correct type because it came from the tree's own typed state.
+        //
+        // Pydantic's `BaseModel` overrides `__setattr__`, so the field dict and the
+        // other slots are assigned through the member descriptors' bound `__set__`.
+        // Each per-line pass runs as a C-level `map` drained by a zero-length
+        // `deque`, which avoids building an argument tuple from Rust per call.
         let builtins = py.import("builtins")?;
         let object_new = builtins.getattr("object")?.getattr("__new__")?;
-        let line_field_names = ["depth", "text", "tags", "comments", "new_in_config"];
+        let map = builtins.getattr("map")?;
+        let set_type = builtins.getattr("set")?;
+        let repeat = py.import("itertools")?.getattr("repeat")?;
+        let deque = py.import("collections")?.getattr("deque")?;
+        let base_model_dict = py
+            .import("pydantic")?
+            .getattr("BaseModel")?
+            .getattr("__dict__")?;
+        let slot_setter = |name: &str| -> PyResult<Bound<'_, PyAny>> {
+            base_model_dict.get_item(name)?.getattr("__set__")
+        };
+        let set_dict = slot_setter("__dict__")?;
+        let set_fields_set = slot_setter("__pydantic_fields_set__")?;
+        let set_extra = slot_setter("__pydantic_extra__")?;
+        let set_private = slot_setter("__pydantic_private__")?;
         let none = py.None().into_bound(py);
-
-        // Hoist everything that is identical on every line: the attribute names,
-        // the single-element argument tuple handed to `object.__new__`, and the
-        // interned field-name keys used to build each instance's `__dict__`.
-        let n_dict = PyString::intern(py, "__dict__").into_any();
-        let n_fields_set = PyString::intern(py, "__pydantic_fields_set__").into_any();
-        let n_extra = PyString::intern(py, "__pydantic_extra__").into_any();
-        let n_private = PyString::intern(py, "__pydantic_private__").into_any();
         let k_depth = PyString::intern(py, "depth");
         let k_text = PyString::intern(py, "text");
         let k_tags = PyString::intern(py, "tags");
         let k_comments = PyString::intern(py, "comments");
         let k_new_in_config = PyString::intern(py, "new_in_config");
-        let k_copy = PyString::intern(py, "copy");
         let py_false = false.into_pyobject(py)?.to_owned().into_any();
         let py_true = true.into_pyobject(py)?.to_owned().into_any();
 
-        // Copying a template dict that already holds all five keys keeps every
-        // instance's `__dict__` on the "replace an existing key" path, which skips
-        // the insert and table-resize work an empty dict pays on each line.
-        let template = PyDict::new(py);
-        template.set_item(&k_depth, 0usize)?;
-        template.set_item(&k_text, "")?;
-        template.set_item(&k_tags, &none)?;
-        template.set_item(&k_comments, &none)?;
-        template.set_item(&k_new_in_config, &py_false)?;
-        let template_fields_set = PySet::new(py, line_field_names.iter())?;
-
-        let line_type = dump_line_cls.cast::<PyType>()?;
-        let mut lines = Vec::with_capacity(ordered.len());
+        let count = ordered.len();
+        let mut field_dicts = Vec::with_capacity(count);
         for (depth, text, tags, comments, new_in_config) in ordered {
-            let fields = template.copy()?;
+            let fields = PyDict::new(py);
             fields.set_item(&k_depth, depth)?;
             fields.set_item(&k_text, text)?;
             fields.set_item(&k_tags, tags)?;
@@ -1227,33 +1228,38 @@ impl PyHConfig {
                 &k_new_in_config,
                 if new_in_config { &py_true } else { &py_false },
             )?;
-
-            let line = generic_new(line_type)?;
-            generic_setattr(&line, &n_dict, fields.as_any())?;
-            // pydantic's `model_copy(update=...)` calls `.update()` on this, so it
-            // has to be a fresh mutable set rather than a shared frozenset.
-            // Copying a pre-allocated template set avoids string hashing overhead.
-            generic_setattr(
-                &line,
-                &n_fields_set,
-                template_fields_set.call_method0(&k_copy)?.as_any(),
-            )?;
-            generic_setattr(&line, &n_extra, &none)?;
-            generic_setattr(&line, &n_private, &none)?;
-            lines.push(line);
+            field_dicts.push(fields);
         }
-
-        let dump_fields = PyDict::new(py);
-        dump_fields.set_item("lines", PyTuple::new(py, lines)?)?;
-        let dump_obj = object_new.call1((&dump_cls,))?;
-        generic_setattr(&dump_obj, &n_dict, dump_fields.as_any())?;
-        generic_setattr(
-            &dump_obj,
-            &n_fields_set,
-            PySet::new(py, ["lines"].iter())?.as_any(),
+        let field_dicts = PyList::new(py, field_dicts)?;
+        // pydantic's `model_copy(update=...)` calls `.update()` on the fields set,
+        // so every line gets its own mutable copy of this template.
+        let fields_template = PySet::new(
+            py,
+            [&k_depth, &k_text, &k_tags, &k_comments, &k_new_in_config],
         )?;
-        generic_setattr(&dump_obj, &n_extra, &none)?;
-        generic_setattr(&dump_obj, &n_private, &none)?;
+
+        let lines = PyList::empty(py);
+        lines.call_method1(
+            "extend",
+            (map.call1((&object_new, repeat.call1((&dump_line_cls, count))?))?,),
+        )?;
+        let drain = |iterator: Bound<'_, PyAny>| deque.call1((iterator, 0)).map(drop);
+        drain(map.call1((&set_dict, &lines, &field_dicts))?)?;
+        drain(map.call1((
+            &set_fields_set,
+            &lines,
+            map.call1((&set_type, repeat.call1((&fields_template, count))?))?,
+        ))?)?;
+        drain(map.call1((&set_extra, &lines, repeat.call1((&none, count))?))?)?;
+        drain(map.call1((&set_private, &lines, repeat.call1((&none, count))?))?)?;
+
+        let dump_obj = object_new.call1((&dump_cls,))?;
+        let dump_fields = PyDict::new(py);
+        dump_fields.set_item("lines", lines.to_tuple())?;
+        set_dict.call1((&dump_obj, dump_fields))?;
+        set_fields_set.call1((&dump_obj, PySet::new(py, ["lines"])?))?;
+        set_extra.call1((&dump_obj, &none))?;
+        set_private.call1((&dump_obj, &none))?;
         Ok(dump_obj.unbind())
     }
 
@@ -1293,6 +1299,8 @@ impl PyHConfig {
         };
         let new_driver = slf.driver_obj.clone_ref(py);
         new_shared_tree.set_driver(new_driver.clone_ref(py))?;
+        // The clone carries `base`'s rules, so it can carry their sync record.
+        new_shared_tree.inherit_sync(&base.tree)?;
         let new_conf = Py::new(
             py,
             (
@@ -1342,7 +1350,7 @@ impl PyHConfig {
                 .into_iter()
                 .enumerate()
             {
-                let order_weight = tree.arena.get(node_id).map_or(0, |n| n.order_weight);
+                let order_weight = tree.get(node_id).map_or(0, |n| n.order_weight);
                 let data = node_data.get(&node_id);
                 let facts = data.and_then(|d| d.facts.as_ref());
                 let instances = data.and_then(|d| d.instances.as_ref());
@@ -1471,9 +1479,7 @@ impl PyHConfig {
             };
             if order_weight != 0 {
                 let mut tree = base.tree.write_node(node_id)?;
-                if let Some(node) = tree.arena.get_mut(node_id) {
-                    node.order_weight = order_weight;
-                }
+                tree.set_node_order_weight(node_id, order_weight);
             }
             if facts.is_none(py) && instances.is_none(py) {
                 continue;

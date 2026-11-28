@@ -92,7 +92,8 @@ fn invalid_namespace_attributes_are_rejected() {
 #[test]
 fn xml_character_data_and_attributes_round_trip_escaped_values() {
     let source = "<?xml version=\"1.0\"?>\n<!--before--><c a=\"&lt;&gt;&amp;&quot;&#13;&#10;&#9;\">\
-    <![CDATA[first <second>]]>&amp;&#65;&#x42;<child>value</child>ignored tail</c><!--after-->\n";
+    <![CDATA[first <second>]]>&amp;&#65;&#x42;\
+    <child>value</child>ignored &amp; <![CDATA[tail]]></c><!--after-->\n";
     let tree = Tree::from_xml(Platform::Generic, source, None).unwrap();
     assert_eq!(
         to_xml(&tree).unwrap(),
@@ -109,6 +110,7 @@ fn xml_invalid_entities_and_document_shapes_return_format_errors() {
         "<c></x>",
         "<c/><d/>",
         "<c>&unknown;</c>",
+        "<c><child/>&unknown;</c>",
         "<c>&#x110000;</c>",
         "<c>&#notanumber;</c>",
         "<c a=\"&unknown;\"/>",

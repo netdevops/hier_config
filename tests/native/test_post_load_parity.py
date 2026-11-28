@@ -12,6 +12,8 @@ import pytest
 
 from hier_config import Platform, get_hconfig
 from hier_config.constructors import get_hconfig_driver
+from hier_config.platforms.driver_base import CORE_POST_LOAD_PLATFORMS, runs_in_core
+from hier_config.platforms.utils import split_vlan_id_lists
 
 if TYPE_CHECKING:
     from hier_config.root import HConfig
@@ -87,6 +89,22 @@ interface 1/1/1
     assert intf is not None
     assert intf.get_child(equals="vlan trunk allowed 10") is not None
     assert intf.get_child(equals="vlan trunk allowed 20") is not None
+
+
+@pytest.mark.parametrize("platform", sorted(CORE_POST_LOAD_PLATFORMS, key=str))
+def test_stock_callbacks_on_core_platforms_are_core_owned(platform: Platform) -> None:
+    """The core already applied these, so a Python re-run would be wasted work."""
+    driver = get_hconfig_driver(platform)
+    for callback in driver.rules.post_load_callbacks:
+        assert runs_in_core(callback, platform), callback.__name__
+
+
+def test_core_owned_helper_still_runs_for_a_custom_generic_driver() -> None:
+    driver = get_hconfig_driver(Platform.GENERIC)
+    driver.rules.post_load_callbacks.append(split_vlan_id_lists)
+    config = get_hconfig(driver, "vlan 10,20\n")
+    assert config.get_child(equals="vlan 10") is not None
+    assert config.get_child(equals="vlan 20") is not None
 
 
 @pytest.mark.parametrize("platform", list(Platform))

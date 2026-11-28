@@ -24,7 +24,7 @@ fn mf2_both_loaders_agree_on_non_space_indentation() {
 
         assert_eq!(slow_dump, fast.dump_simple(false), "{raw:?}");
         assert_eq!(
-            slow.arena[slow.root].children.len(),
+            slow[slow.root].children.len(),
             1,
             "indented line must nest, not land at top level: {raw:?}"
         );
@@ -41,16 +41,26 @@ fn mf2_splitlines_matches_python_boundaries() {
     assert_eq!(splitlines("a\n").collect::<Vec<_>>(), ["a"]);
 }
 
+#[test]
+fn splitlines_breaks_on_every_python_boundary_and_nothing_else() {
+    assert_eq!(
+        splitlines("a\x0cb\x1cc\x1dd\x1ee\u{2029}f\r\rg\n\nh").collect::<Vec<_>>(),
+        ["a", "b", "c", "d", "e", "f", "", "g", "", "h"]
+    );
+    // Characters sharing a UTF-8 lead byte with NEL/LS/PS are not boundaries.
+    let near_misses = "\u{a0}x\u{a8}\u{2027}\u{202a}\u{2080}é\t\x1f";
+    assert_eq!(splitlines(near_misses).collect::<Vec<_>>(), [near_misses]);
+    assert_eq!(splitlines("\u{2028}").collect::<Vec<_>>(), [""]);
+    assert_eq!(splitlines("x\r").collect::<Vec<_>>(), ["x"]);
+}
+
 // MF-3 -----------------------------------------------------------------
 
 #[test]
 fn mf3_python_end_of_string_anchor_is_translated() {
     let tree = parse_tree(Driver::default(), "foo a\nfoo a b").unwrap();
     let matched = tree.get_children(tree.root, &MatchRule::re_search(r"^foo \S+\Z"));
-    let texts: Vec<&str> = matched
-        .iter()
-        .map(|id| tree.arena[*id].text.as_ref())
-        .collect();
+    let texts: Vec<&str> = matched.iter().map(|id| tree[*id].text.as_ref()).collect();
     assert_eq!(texts, ["foo a"]);
 }
 
@@ -166,7 +176,7 @@ fn cf4_reference_re_unescapes_doubled_braces() {
     let unused: Vec<&str> = tree
         .unused_objects()
         .iter()
-        .map(|id| tree.arena[*id].text.as_ref())
+        .map(|id| tree[*id].text.as_ref())
         .collect();
     assert_eq!(unused, ["object B"]);
 }
@@ -219,9 +229,9 @@ fn cf11_text_keyed_child_mapping_still_resolves() {
     for text in ["vlan 10", "vlan 20", "vlan 30"] {
         tree.add_child(tree.root, text, false, false).unwrap();
     }
-    assert!(tree.arena[tree.root].children.contains("vlan 20"));
-    assert!(tree.arena[tree.root].children.get("vlan 30").is_some());
-    assert!(tree.arena[tree.root].children.get("vlan 40").is_none());
+    assert!(tree[tree.root].children.contains("vlan 20"));
+    assert!(tree[tree.root].children.get("vlan 30").is_some());
+    assert!(tree[tree.root].children.get("vlan 40").is_none());
 }
 
 // N-1 ------------------------------------------------------------------
@@ -233,14 +243,14 @@ fn n1_xr_banner_comment_keeps_the_second_bang() {
         "!! IOS XR Configuration 7.x\nhostname r1\n",
     )
     .unwrap();
-    let hostname = tree.arena[tree.root].children.get("hostname r1").unwrap();
+    let hostname = tree[tree.root].children.get("hostname r1").unwrap();
     assert!(
-        tree.arena[hostname]
+        tree[hostname]
             .comments()
             .iter()
             .any(|c| c == "! IOS XR Configuration 7.x"),
         "{:?}",
-        tree.arena[hostname].comments()
+        tree[hostname].comments()
     );
 }
 

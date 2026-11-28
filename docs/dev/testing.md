@@ -15,7 +15,7 @@ Python 3.11+, a linker, and Rust meeting the MSRV in `Cargo.toml`.
 # Python lint + test suite (native gates are separate)
 uv run --no-sync ./scripts/build.py lint-and-test
 
-# Tests only (95% coverage required)
+# Tests only (100% Python statement coverage required)
 uv run --no-sync ./scripts/build.py pytest --coverage
 
 # A single test
@@ -29,21 +29,23 @@ uv run --no-sync pytest tests/unit/ -v
 uv run --no-sync pytest tests/integration/ -v
 ```
 
-Coverage must stay at or above **95%** (`--cov-fail-under=95`, enforced by `scripts/build.py` and CI).
+Python statement coverage must stay at **100%** (`--cov-fail-under=100`, enforced by `scripts/build.py` and CI).
 
 ## Native and boundary tests
 
 The implementation is split between `crates/hier_config_core` (algorithms,
 parsing, formats, views) and `crates/hier_config_py` (Python bindings).
 Python coverage does not measure either crate. The separate Rust-core line
-coverage gate has a **90% floor**, not the Python gate's 95%.
+coverage gate has a **99% floor**.
 Do not lower either gate when moving behavior across the boundary.
+[Coverage Gaps](coverage-gaps.md) lists the lines neither gate reaches and
+why, with recommended fixes.
 
 ```bash
 cargo fmt --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-features
-cargo llvm-cov --locked --package hier_config_core --fail-under-lines 90
+cargo llvm-cov --locked --package hier_config_core --fail-under-lines 99
 uv run --no-sync pytest tests/native/ tests/parity/ -v
 ```
 
@@ -206,6 +208,17 @@ uv run --no-sync pytest -m benchmark -k test_parse_large_ios_config -v -s
 ```
 
 If a benchmark fails its time threshold, investigate the relevant code path for performance regressions.
+
+`tests/benchmarks/test_perf_benchmark.py` records statistical timings with the `pytest-benchmark` plugin, a dev dependency. It is historical and not a gate; see `tests/benchmarks/README.md`.
+
+The Rust core has a separate [Criterion](https://bheisler.github.io/criterion.rs/book/) suite in `crates/hier_config_core/benches/workflows.rs`. It times the same workloads natively, without Python overhead, and can save and compare baselines:
+
+```bash
+cargo bench -p hier_config_core --bench workflows -- --save-baseline before
+cargo bench -p hier_config_core --bench workflows -- --baseline before
+```
+
+See [Native Benchmarks with Criterion](benchmarks.md#native-benchmarks-with-criterion) for the workloads and how to compare two checkouts.
 
 ## v3 compatibility tests
 

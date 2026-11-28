@@ -1,6 +1,6 @@
 //! Base class `PyHConfigBase` wrapping a node in the shared configuration tree.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use hier_config_core::models::Instance;
@@ -8,6 +8,7 @@ use hier_config_core::{MatchRule, NodeId, StringPattern, TextStyle};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PyString, PyTuple};
+use rustc_hash::FxHashMap;
 
 use crate::errors::to_py_err;
 use crate::tree::{PyRwLockExt, SharedTree, ensure_live};
@@ -120,19 +121,117 @@ impl PyHConfigBase {
 
         let mut tree = self.write_tree()?;
         for (nid, instances) in converted {
-            if let Some(node) = tree.arena.get_mut(nid) {
-                *node.instances_mut() = instances;
+            if let Some(current) = tree.instances_mut(nid) {
+                *current = instances;
             }
         }
         Ok(())
     }
 
+    /// Deep-copies `source_id` from a *different* tree under this node in one
+    /// native pass, then appends the Python `Instance` records that the
+    /// per-node Python path appends for a merge.
+    ///
+    /// Each record mirrors `HConfigChild.instance` on the source node: the id
+    /// of the source tree's `HConfig`, plus the node's comments and tags, which
+    /// the native copy already captured in its own instance. Python is only
+    /// called once both tree locks are released.
+    pub(crate) fn add_deep_copy_from(
+        &self,
+        py: Python<'_>,
+        source_tree: &Arc<SharedTree>,
+        source_id: NodeId,
+        merged: bool,
+    ) -> PyResult<NodeId> {
+        let mut copied: Vec<NodeId> = Vec::new();
+        let (result, records) = {
+            let mut tree = self.write_tree()?;
+            let source = source_tree.read_node(source_id)?;
+            let result = tree.add_deep_copy_of_with(
+                self.node_id,
+                &source,
+                source_id,
+                merged,
+                &mut |new, _| {
+                    if merged {
+                        copied.push(new);
+                    }
+                },
+            );
+            // Several source occurrences can coalesce into one destination.
+            // Match each callback to its own appended instance, from the end,
+            // without confusing it with existing or later instance records.
+            let mut offsets: FxHashMap<NodeId, usize> = FxHashMap::default();
+            let mut records: Vec<(NodeId, Instance)> = copied
+                .into_iter()
+                .rev()
+                .map(|id| {
+                    let offset = offsets.entry(id).or_default();
+                    *offset += 1;
+                    let missing = || {
+                        pyo3::exceptions::PyRuntimeError::new_err(
+                            "copied node is missing its merge instance",
+                        )
+                    };
+                    let instances = tree.get(id).ok_or_else(missing)?.instances();
+                    let index = instances.len().checked_sub(*offset).ok_or_else(missing)?;
+                    let instance = instances.get(index).ok_or_else(missing)?;
+                    Ok((id, instance.clone()))
+                })
+                .collect::<PyResult<_>>()?;
+            records.reverse();
+            (result, records)
+        };
+        if !records.is_empty() {
+            let root = crate::child::PyHConfigChild::root_object(py, source_tree)?;
+            let root_id = root.bind(py).as_ptr() as usize;
+            let instance_cls = py.import("hier_config.models")?.getattr("Instance")?;
+            // `Instance` is a frozen model and every record here shares the
+            // source root's id, so nodes with equal comments and tags can share
+            // one validated object instead of constructing one per node.
+            let mut built: HashMap<(&BTreeSet<String>, &BTreeSet<String>), Bound<'_, PyAny>> =
+                HashMap::new();
+            let mut appends = Vec::with_capacity(records.len());
+            for (node_id, instance) in &records {
+                let key = (&instance.comments, &instance.tags);
+                let record = if let Some(record) = built.get(&key) {
+                    record.clone()
+                } else {
+                    let kwargs = PyDict::new(py);
+                    kwargs.set_item("id", root_id)?;
+                    kwargs.set_item("comments", PyFrozenSet::new(py, &instance.comments)?)?;
+                    kwargs.set_item("tags", PyFrozenSet::new(py, &instance.tags)?)?;
+                    let record = instance_cls.call((), Some(&kwargs))?;
+                    built.insert(key, record.clone());
+                    record
+                };
+                appends.push((*node_id, record));
+            }
+            // Building the records ran Python code (validation, or a finalizer during
+            // garbage collection) that may have deleted a copied node in the meantime.
+            let tree = self.read_tree()?;
+            let mut data_map = self.tree.node_data.write_py()?;
+            for (node_id, record) in appends {
+                if tree.get(node_id).is_none() {
+                    continue;
+                }
+                data_map
+                    .entry(node_id)
+                    .or_default()
+                    .instances
+                    .get_or_insert_with(|| PyList::empty(py).unbind())
+                    .bind(py)
+                    .append(record)?;
+            }
+        }
+        result.map_err(to_py_err)
+    }
+
     pub fn text(&self) -> PyResult<String> {
         let tree = self.read_tree()?;
         Ok(tree
-            .arena
             .get(self.node_id)
-            .map_or_else(String::new, |n| n.text.to_string()))
+            .map_or_else(String::new, |n| String::from(&*n.text)))
     }
 
     pub fn set_text(&self, text: &str) -> PyResult<()> {
@@ -173,7 +272,6 @@ impl PyHConfigBase {
     pub fn is_leaf(&self) -> PyResult<bool> {
         let tree = self.read_tree()?;
         Ok(tree
-            .arena
             .get(self.node_id)
             .is_some_and(hier_config_core::Node::is_leaf))
     }
@@ -184,7 +282,6 @@ impl PyHConfigBase {
     pub fn is_branch(&self) -> PyResult<bool> {
         let tree = self.read_tree()?;
         Ok(tree
-            .arena
             .get(self.node_id)
             .is_some_and(hier_config_core::Node::is_branch))
     }
@@ -238,12 +335,12 @@ impl PyHConfigBase {
         let tag_refs: Vec<&str> = tags.iter().map(String::as_str).collect();
         let mut tree = self.write_tree()?;
         if let Ok(single_tag) = tag.extract::<String>() {
-            let leaves = if tree.arena[self.node_id].is_leaf() && self.node_id != tree.root {
+            let leaves = if tree[self.node_id].is_leaf() && self.node_id != tree.root {
                 vec![self.node_id]
             } else {
                 tree.all_children(self.node_id)
                     .into_iter()
-                    .filter(|&id| tree.arena[id].is_leaf())
+                    .filter(|&id| tree[id].is_leaf())
                     .collect()
             };
             for id in leaves {
@@ -360,6 +457,20 @@ impl PyHConfigBase {
         >,
         #[gen_stub(override_type(type_repr="bool", imports=()))] merged: bool,
     ) -> PyResult<Py<PyAny>> {
+        // Copies from another tree run natively: a stock `HConfigChild` source
+        // exposes nothing overridable, and every handle the recursion would
+        // dispatch to is a natively created, exact `HConfigChild`.
+        if child_to_add.is_exact_instance_of::<crate::child::PyHConfigChild>() {
+            let source = child_to_add.cast::<Self>()?.borrow();
+            if !Arc::ptr_eq(&self.tree, &source.tree) {
+                let (source_tree, source_id) = (Arc::clone(&source.tree), source.node_id);
+                drop(source);
+                let new_id = self.add_deep_copy_from(py, &source_tree, source_id, merged)?;
+                return Ok(
+                    SharedTree::get_or_create_child(&self.tree, py, new_id, None)?.into_any(),
+                );
+            }
+        }
         let new_child = self.add_shallow_copy_of(py, child_to_add, merged)?;
         let new_child_bound = new_child.bind(py);
         let children = child_to_add.getattr("children")?;
@@ -436,7 +547,7 @@ impl PyHConfigBase {
         {
             let mut tree = self.write_tree()?;
             ensure_live(&tree, child_node_id)?;
-            if tree.arena[child_node_id].parent != Some(self.node_id) {
+            if tree[child_node_id].parent != Some(self.node_id) {
                 return Err(pyo3::exceptions::PyValueError::new_err(
                     "node is not a direct child",
                 ));
@@ -454,9 +565,7 @@ impl PyHConfigBase {
     ) -> PyResult<()> {
         let child_to_delete = {
             let tree = self.read_tree()?;
-            tree.arena
-                .get(self.node_id)
-                .and_then(|n| n.children.get(text))
+            tree.get(self.node_id).and_then(|n| n.children.get(text))
         };
         if let Some(child_id) = child_to_delete {
             let mut tree = self.write_tree()?;
@@ -576,7 +685,6 @@ impl PyHConfigBase {
         let child_ids = {
             let my_tree = self.read_tree()?;
             my_tree
-                .arena
                 .get(self.node_id)
                 .map(|n| n.children.as_slice().to_vec())
                 .unwrap_or_default()
@@ -830,7 +938,6 @@ impl PyHConfigBase {
     ) -> PyResult<bool> {
         let tree = self.read_tree()?;
         Ok(tree
-            .arena
             .get(self.node_id)
             .is_some_and(|n| n.children.contains(text)))
     }
@@ -840,7 +947,6 @@ impl PyHConfigBase {
     fn __iter__(&self) -> PyResult<crate::children::PyHConfigChildrenIter> {
         let tree = self.read_tree()?;
         let child_ids = tree
-            .arena
             .get(self.node_id)
             .map_or_else(Vec::new, |n| n.children.as_slice().to_vec());
         Ok(crate::children::PyHConfigChildrenIter {
