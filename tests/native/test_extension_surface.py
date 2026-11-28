@@ -125,7 +125,10 @@ def test_custom_callback_runs_via_get_hconfig() -> None:
     assert config.dump_simple() == ("hostname sw1", "from-callback")
 
 
-def test_custom_callback_runs_via_get_hconfig_fast_load() -> None:
+@pytest.mark.parametrize("lines", (["hostname sw1"], ("hostname sw1",), "hostname sw1"))
+def test_custom_callback_runs_via_get_hconfig_fast_load(
+    lines: list[str] | tuple[str, ...] | str,
+) -> None:
     """The fast-load constructor honors user callbacks too."""
     driver = _driver()
 
@@ -133,7 +136,7 @@ def test_custom_callback_runs_via_get_hconfig_fast_load() -> None:
         config.add_child("from-callback")
 
     driver.rules.post_load_callbacks.append(_callback)
-    config = get_hconfig_fast_load(driver, ["hostname sw1"])
+    config = get_hconfig_fast_load(driver, lines)
 
     assert config.dump_simple() == ("hostname sw1", "from-callback")
 
@@ -361,6 +364,8 @@ def test_per_line_substitutions_preserve_order_after_driver_mutation() -> None:
     expected = ("hostname café", "interface Gi0", "  description 東京")
     assert HConfig.from_text(driver, text).to_lines() == expected
     assert HConfig.from_lines(driver, text.splitlines()).to_lines() == expected
+    assert HConfig.from_lines(driver, tuple(text.splitlines())).to_lines() == expected
+    assert HConfig.from_lines(driver, text).to_lines() == expected
 
     driver.rules.per_line_sub[1] = PerLineSubRule(
         search=r"^intermediate$", replace="hostname changed"

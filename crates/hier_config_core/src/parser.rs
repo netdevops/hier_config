@@ -1437,36 +1437,88 @@ fn initial_text_capacity(text: &str) -> usize {
 /// # Errors
 ///
 /// Returns [`TreeError`] if a line cannot be inserted into the tree.
-pub fn load_fast(tree: &mut Tree, lines: &[&str], run_post_load: bool) -> Result<(), TreeError> {
-    tree.driver
-        .rules
-        .validate_regexes()
-        .map_err(TreeError::InvalidRegex)?;
-    let mut cursor = ParserCursor::new(tree.root);
-    let mut texts = SiblingTexts::new();
+pub fn load_fast<I>(tree: &mut Tree, lines: I, run_post_load: bool) -> Result<(), TreeError>
+where
+    I: IntoIterator,
+    I::Item: AsRef<str>,
+{
+    let lines = lines.into_iter();
+    let mut loader = FastLoader::new(tree, lines.size_hint().0)?;
+    for line in lines {
+        loader.load_line(tree, line.as_ref(), None)?;
+    }
+    finish_fast_load(tree, run_post_load);
+    Ok(())
+}
 
-    let per_line_subs = PreparedSubs::cached(&tree.driver.rules.per_line_sub)?.for_parse();
-    // Reused across lines so the slow path allocates at most once for the whole parse.
-    let mut normalized = String::with_capacity(256);
+/// Loads text using Python's `str.splitlines()` boundaries without collecting lines.
+///
+/// # Errors
+///
+/// Returns [`TreeError`] if a line cannot be inserted into the tree.
+pub fn load_fast_text(tree: &mut Tree, text: &str, run_post_load: bool) -> Result<(), TreeError> {
+    let mut loader = FastLoader::new(tree, initial_text_capacity(text))?;
+    for (line, normalized_indent) in parse_lines(text) {
+        loader.load_line(tree, line, normalized_indent)?;
+    }
+    finish_fast_load(tree, run_post_load);
+    Ok(())
+}
 
-    // Nearly every line becomes a node, so sizing the arena up front avoids the
-    // repeated grow-and-copy of a node table whose entries are hundreds of bytes.
-    tree.reserve_nodes(lines.len());
+fn finish_fast_load(tree: &mut Tree, run_post_load: bool) {
+    tree.shrink_node_storage();
+    crate::post_load::delete_sectional_exit_recursive(tree);
+    if run_post_load {
+        crate::post_load::run_post_load_callbacks(tree);
+    }
+}
 
-    for original_line in lines {
-        let original_indent = leading_whitespace_len(original_line);
+struct FastLoader {
+    cursor: ParserCursor,
+    texts: SiblingTexts,
+    per_line_subs: LineSubs,
+    normalized: String,
+}
+
+impl FastLoader {
+    fn new(tree: &mut Tree, expected_lines: usize) -> Result<Self, TreeError> {
+        tree.driver
+            .rules
+            .validate_regexes()
+            .map_err(TreeError::InvalidRegex)?;
+        let per_line_subs = PreparedSubs::cached(&tree.driver.rules.per_line_sub)?.for_parse();
+        tree.reserve_nodes(expected_lines);
+        Ok(Self {
+            cursor: ParserCursor::new(tree.root),
+            texts: SiblingTexts::new(),
+            per_line_subs,
+            normalized: String::with_capacity(256),
+        })
+    }
+
+    #[inline]
+    fn load_line(
+        &mut self,
+        tree: &mut Tree,
+        original_line: &str,
+        normalized_indent: Option<usize>,
+    ) -> Result<(), TreeError> {
+        let original_indent =
+            normalized_indent.unwrap_or_else(|| leading_whitespace_len(original_line));
         if original_indent == original_line.len() {
-            continue;
+            return Ok(());
         }
 
-        let processed_line = per_line_subs.apply_indented(original_line, Some(original_indent));
-        let processed_indent = match &processed_line {
-            Cow::Borrowed(_) => original_indent,
-            Cow::Owned(_) => leading_whitespace_len(&processed_line),
+        let processed_line = self
+            .per_line_subs
+            .apply_indented(original_line, Some(original_indent));
+        let (processed_indent, known_normalized) = match &processed_line {
+            Cow::Borrowed(_) => (original_indent, normalized_indent.is_some()),
+            Cow::Owned(_) => (leading_whitespace_len(&processed_line), false),
         };
         let processed_trimmed = &processed_line[processed_indent..];
         if processed_trimmed.is_empty() {
-            continue;
+            return Ok(());
         }
 
         let indent = i32::try_from(processed_indent).unwrap_or(i32::MAX);
@@ -1474,28 +1526,24 @@ pub fn load_fast(tree: &mut Tree, lines: &[&str], run_post_load: bool) -> Result
         // Mirrors the full parser: lines that already have single-space separators and
         // no trailing whitespace — nearly all of them — are borrowed as-is instead of
         // being rebuilt word by word.
-        let normalized_line: &str = if is_already_normalized(processed_trimmed.as_bytes()) {
-            processed_trimmed
-        } else {
-            normalized.clear();
-            for word in processed_trimmed.split_whitespace() {
-                if !normalized.is_empty() {
-                    normalized.push(' ');
+        let normalized_line: &str =
+            if known_normalized || is_already_normalized(processed_trimmed.as_bytes()) {
+                processed_trimmed
+            } else {
+                self.normalized.clear();
+                for word in processed_trimmed.split_whitespace() {
+                    if !self.normalized.is_empty() {
+                        self.normalized.push(' ');
+                    }
+                    self.normalized.push_str(word);
                 }
-                normalized.push_str(word);
-            }
-            &normalized
-        };
+                &self.normalized
+            };
 
-        cursor.record_trimmed_line(tree, indent, normalized_line, &mut texts)?;
+        self.cursor
+            .record_trimmed_line(tree, indent, normalized_line, &mut self.texts)?;
+        Ok(())
     }
-
-    crate::post_load::delete_sectional_exit_recursive(tree);
-    if run_post_load {
-        crate::post_load::run_post_load_callbacks(tree);
-    }
-
-    Ok(())
 }
 
 /// Parses pre-formatted lines into a `Tree`, running stock post-load callbacks (if enabled)
@@ -1631,6 +1679,47 @@ pub fn from_dump(driver: Driver, dump: &Dump) -> Result<Tree, TreeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_text_matches_split_lines() {
+        let configs = [
+            "",
+            "hostname a\rinterface b\u{2028} description  spaced\x0bshutdown\r\n",
+            "interface a\n description x\n exit\ninterface b\n\tmtu 9000",
+        ];
+        for platform in [Platform::Generic, Platform::CiscoIos, Platform::CiscoXr] {
+            for text in configs {
+                for callbacks in [false, true] {
+                    let mut expected = Tree::for_platform(platform);
+                    let mut actual = Tree::for_platform(platform);
+                    load_fast(&mut expected, splitlines(text), callbacks).unwrap();
+                    load_fast_text(&mut actual, text, callbacks).unwrap();
+                    assert_eq!(actual.dump(), expected.dump(), "{platform:?}: {text:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fast_text_reports_duplicate_lines() {
+        let text = "interface a\n mtu 1\n mtu 1";
+        let mut lines_tree = Tree::for_platform(Platform::Generic);
+        let mut text_tree = Tree::for_platform(Platform::Generic);
+        assert!(load_fast(&mut lines_tree, splitlines(text), false).is_err());
+        assert!(load_fast_text(&mut text_tree, text, false).is_err());
+    }
+
+    #[test]
+    fn fast_text_matches_lines_after_substitution() {
+        let mut driver = Driver::for_platform(Platform::Generic);
+        driver.rules.per_line_sub = vec![sub("^NEST ", "  "), sub("shutdown$", "shutdown  ")];
+        let text = "interface a\nNEST description x\n shutdown";
+        let mut lines_tree = Tree::new(driver.clone());
+        let mut text_tree = Tree::new(driver);
+        load_fast(&mut lines_tree, splitlines(text), false).unwrap();
+        load_fast_text(&mut text_tree, text, false).unwrap();
+        assert_eq!(text_tree.dump(), lines_tree.dump());
+    }
 
     #[test]
     fn long_lines_have_bounded_initial_and_retained_node_capacity() {

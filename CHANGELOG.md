@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Reduce Python loading overhead by passing built-in inputs to the native
+  fast loader and parsing workflow inputs concurrently. String splitting,
+  subclass iteration and running-config error precedence remain compatible.
 - Reduce parser overhead with fused line scanning, cached prepared substitutions,
   bounded arena reservation, and a conservative prefilter for matching-only
   backtracking regexes. A prefilter-proven nonmatch can now avoid an error that

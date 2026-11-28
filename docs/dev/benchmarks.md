@@ -15,6 +15,36 @@ gains in CI.
 
 ---
 
+## Python loading layer measurements
+
+These are measurements of the loading layer on top of the parser layer, not
+the final stack. On an Apple M2 Max with CPython 3.13.13, each value is the
+median of three fresh-process medians, with 20 timed calls per process after
+three warmups and garbage collection outside each call. The v3 environment
+used hier-config 3.7.0 from PyPI; the v4 extension was built in release mode
+with Rust 1.98.1 and without PGO. Each synthetic IOS input has 6,001 lines and
+produces 4,801 nodes in both versions.
+
+| Workload | v3.7.0 | Loading layer | Speedup |
+|---|---:|---:|---:|
+| Pre-split tuple | 34.646 ms | 0.462 ms | 75.0x |
+| Fast-load string | 34.800 ms | 0.419 ms | 83.0x |
+| Construct workflow from two strings | 72.365 ms | 0.575 ms | 125.8x |
+
+The input consists of a hostname and 1,200 interfaces, each with a unique
+description and address, `no shutdown`, and a `!` separator. The v3 workflow
+constructs two configs with `get_hconfig()` before creating the workflow; v4
+uses `WorkflowRemediation.from_strings()`. Timings include construction but
+not remediation. They are synthetic, not production throughput guarantees.
+
+For the unchanged relative benchmark's 8,431-line input, 120 alternating
+paired samples measured text at 0.473 ms and tuple loading at 0.514 ms
+(medians), with a median paired tuple/text ratio of 1.087; 9 pairs exceeded
+1.1x. The existing best-of-three 1.1x assertion passed 70 consecutive runs;
+timings vary with system load.
+
+---
+
 ## Parser layer measurements
 
 The parser optimization layer was measured independently, on top of the
@@ -41,10 +71,10 @@ synthetic parse timings do not predict production throughput.
 
 For an 8,431-line tuple input, reusing the fast loader's indentation scan
 measured 0.680 ms versus 0.726 ms before that change (one best-of-three
-measurement each). The optional relative fast-load benchmark still fails:
-in the final run, tuple loading took 0.693 ms versus 0.561 ms for text
-parsing. Its 1.1x assertion is unchanged; optimizing Python input extraction
-is deferred to the next loading layer.
+measurement each). At that layer the optional relative fast-load benchmark still failed:
+tuple loading took 0.693 ms versus 0.561 ms for text parsing. The subsequent
+loading layer addresses Python input extraction without changing its 1.1x
+assertion.
 
 ---
 

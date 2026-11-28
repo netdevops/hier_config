@@ -19,6 +19,11 @@ wfr = WorkflowRemediation(
 )
 ```
 
+For default platform parsing, `WorkflowRemediation.from_strings(platform,
+running_config, generated_config)` parses the two inputs concurrently. If both
+are invalid, it reports the running-config error first. For custom driver rules
+or callbacks, construct the two `HConfig` objects explicitly as above.
+
 It exposes two cached properties:
 
 - `wfr.remediation_config` — the commands that bring the device to the intended state.
