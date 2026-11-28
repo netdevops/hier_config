@@ -229,10 +229,6 @@ impl Tree {
         &mut self.arena[id]
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "staged accessor for later native fast paths")
-    )]
     pub(crate) const fn arena(&self) -> &Arena<Node> {
         &self.arena
     }
@@ -241,13 +237,6 @@ impl Tree {
         self.arena.reserve(additional);
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "staged storage primitive; the parser layer calls it after loading"
-        )
-    )]
     pub(crate) fn shrink_node_storage(&mut self) {
         self.arena.shrink_excess();
     }
@@ -410,13 +399,6 @@ impl Tree {
     /// `real_indent_level` is `indent`. The parent is looked up once to
     /// validate and once to index and append the child, instead of per step,
     /// and the depth walk is skipped for parents within one level of the root.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "staged insertion primitive; the parser layer calls it per line"
-        )
-    )]
     pub(crate) fn add_parsed_child(
         &mut self,
         parent_id: NodeId,

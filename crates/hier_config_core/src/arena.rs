@@ -85,13 +85,6 @@ impl<T> Arena<T> {
     /// Parsers reserve from an estimate of the input's line count; this returns the
     /// excess when the estimate badly overshot, without reallocating a table that
     /// ordinary doubling growth produced.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "staged storage primitive; the parser layer calls it after loading"
-        )
-    )]
     pub(crate) fn shrink_excess(&mut self) {
         if self.slots.capacity() / 2 > self.slots.len() {
             self.slots.shrink_to_fit();

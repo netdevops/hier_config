@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Reduce parser overhead with fused line scanning, cached prepared substitutions,
+  bounded arena reservation, and a conservative prefilter for matching-only
+  backtracking regexes. A prefilter-proven nonmatch can now avoid an error that
+  previously hit the backtracking limit; possible matches still report limit
+  failures. Python signatures are unchanged. See `docs/dev/benchmarks.md` for
+  measurements against v3.7.0.
 - Faster parsing, remediation, `future()`, rollback and diffs. The 4.0 Python API is unchanged. Speedups over 4.0.0 are 1.1-2.0x, measured in `docs/dev/benchmarks.md`. Tree storage is now private to the core crate. Child lookup uses a `foldhash`-indexed map, and the arena reserves capacity before bulk inserts.
 
 ### Fixed

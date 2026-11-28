@@ -15,9 +15,43 @@ gains in CI.
 
 ---
 
+## Parser layer measurements
+
+The parser optimization layer was measured independently, on top of the
+preceding storage layer. These results are not timings from the later layers or
+the 4.0 release figures below. Each value is the median of three fresh-process
+runs; each run reports the median of 25 parses, or five for the largest input.
+Inputs were warmed up first and garbage collection ran outside timed calls.
+Both versions used CPython 3.15.0 on an Apple M2 Max; the native extension was
+compiled with `maturin develop --release --locked` without PGO. Node counts
+matched between versions.
+
+| Generated workload | Lines | Nodes | v3.7.0 | Parser layer | Speedup |
+|---|---:|---:|---:|---:|---:|
+| Cisco IOS, small | 1,231 | 1,103 | 7.912 ms | 0.152 ms | 52.1x |
+| Cisco IOS, medium | 10,031 | 8,823 | 66.141 ms | 0.625 ms | 105.9x |
+| Cisco IOS, large | 48,431 | 42,423 | 334.722 ms | 2.729 ms | 122.6x |
+| Cisco IOS-XR | 10,009 | 9,007 | 91.130 ms | 1.088 ms | 83.7x |
+| Cisco IOS, Unicode descriptions | 10,031 | 8,823 | 66.305 ms | 0.804 ms | 82.5x |
+
+The IOS and IOS-XR generators are from `tests/benchmarks/test_benchmarks.py`,
+using 120, 1,200 and 6,000 IOS interfaces and 1,000 XR interfaces. The Unicode
+case replaces generated descriptions with accented and CJK text. These
+synthetic parse timings do not predict production throughput.
+
+For an 8,431-line tuple input, reusing the fast loader's indentation scan
+measured 0.680 ms versus 0.726 ms before that change (one best-of-three
+measurement each). The optional relative fast-load benchmark still fails:
+in the final run, tuple loading took 0.693 ms versus 0.561 ms for text
+parsing. Its 1.1x assertion is unchanged; optimizing Python input extraction
+is deferred to the next loading layer.
+
+---
+
 ## Executive Summary
 
-On a 10,000-line Cisco IOS configuration (8,823 nodes), hier_config 4.0 achieves
+In the original 4.0 measurements, on a 10,000-line Cisco IOS configuration
+(8,823 nodes), hier_config 4.0 achieves
 **3x to 259x speedups** across core operations compared to the pure-Python 3.x
 baseline:
 

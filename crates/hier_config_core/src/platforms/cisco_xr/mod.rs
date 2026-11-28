@@ -31,8 +31,22 @@ pub fn run_post_load(tree: &mut Tree) {
 }
 
 pub fn fixup_xr_comments(tree: &mut Tree) {
+    if !tree
+        .arena()
+        .iter()
+        .any(|(_, node)| node.parent.is_some() && node.text.starts_with('!'))
+    {
+        return;
+    }
+
     let all_parents = std::iter::once(tree.root)
-        .chain(tree.all_children(tree.root))
+        .chain(tree.descendants(tree.root))
+        .filter(|&id| {
+            tree[id].children.iter().any(|child| {
+                tree.get(child)
+                    .is_some_and(|node| node.text.starts_with('!'))
+            })
+        })
         .collect::<Vec<_>>();
 
     for parent_id in all_parents {
