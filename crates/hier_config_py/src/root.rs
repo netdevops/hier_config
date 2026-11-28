@@ -194,11 +194,16 @@ fn generic_new<'py>(ty: &Bound<'py, PyType>) -> PyResult<Bound<'py, PyAny>> {
     unsafe { Bound::from_owned_ptr_or_err(py, obj) }
 }
 
+/// Wraps `tree` in a new `HConfig`.
+///
+/// `rules_from` names the tree whose Rust rules `tree` was built with, so the
+/// new tree can reuse that tree's sync instead of serialising the rules again.
 pub(crate) fn create_py_hconfig(
     py: Python<'_>,
     tree: Tree,
     platform: Platform,
     driver_obj: Py<PyAny>,
+    rules_from: Option<&SharedTree>,
 ) -> PyResult<Py<PyHConfig>> {
     let root_id = tree.root;
     let shared_tree = Arc::new(SharedTree::new(tree, platform));
@@ -207,7 +212,10 @@ pub(crate) fn create_py_hconfig(
     // attributes declared on the class, so `driver.rules` may be missing
     // entirely. The stale check tolerates that and leaves the platform
     // defaults in place instead of failing construction.
-    shared_tree.sync_rules_if_stale(py)?;
+    match rules_from {
+        Some(source) => shared_tree.sync_rules_from(py, source)?,
+        None => shared_tree.sync_rules_if_stale(py)?,
+    }
     let hconfig = Py::new(
         py,
         (
@@ -686,6 +694,7 @@ impl PyHConfig {
             delta_tree,
             base.tree.platform,
             slf.driver_obj.clone_ref(py),
+            Some(&base.tree),
         )?;
         Ok(hconfig.into_any())
     }
@@ -766,6 +775,7 @@ impl PyHConfig {
                 delta_tree,
                 base.tree.platform,
                 slf.driver_obj.clone_ref(py),
+                Some(&base.tree),
             )?;
             Ok(hconfig.into_any())
         }
@@ -823,7 +833,7 @@ impl PyHConfig {
         let fut_root = fut_tree.root;
         let shared_tree = Arc::new(SharedTree::new(fut_tree, base.tree.platform));
         shared_tree.set_driver(slf.driver_obj.clone_ref(py))?;
-        shared_tree.sync_rules(py)?;
+        shared_tree.sync_rules_from(py, &base.tree)?;
         let hconfig = Py::new(
             py,
             (
@@ -870,7 +880,7 @@ impl PyHConfig {
         let cloned_root = cloned_tree.root;
         let shared_tree = Arc::new(SharedTree::new(cloned_tree, base.tree.platform));
         shared_tree.set_driver(slf.driver_obj.clone_ref(py))?;
-        shared_tree.sync_rules(py)?;
+        shared_tree.sync_rules_from(py, &base.tree)?;
         let hconfig = Py::new(
             py,
             (
@@ -909,7 +919,7 @@ impl PyHConfig {
             tree.with_tags(&tag_set).map_err(to_py_err)?
         };
 
-        let new_conf = create_py_hconfig(py, new_tree, platform, driver)?;
+        let new_conf = create_py_hconfig(py, new_tree, platform, driver, Some(&slf_base.tree))?;
         Ok(new_conf.into_any())
     }
 
@@ -1297,6 +1307,8 @@ impl PyHConfig {
         };
         let new_driver = slf.driver_obj.clone_ref(py);
         new_shared_tree.set_driver(new_driver.clone_ref(py))?;
+        // The clone carries `base`'s rules, so it can carry their sync record.
+        new_shared_tree.inherit_sync(&base.tree)?;
         let new_conf = Py::new(
             py,
             (

@@ -106,6 +106,38 @@ impl MatchRegex {
             .ok_or_else(|| format!("invalid or unsupported regex {pattern:?}"))
     }
 
+    /// Like [`Self::cached`], but resolved through a lock-free per-thread memo.
+    ///
+    /// Lineage rules evaluate the same rule-owned pattern strings for every node, so
+    /// the memo is keyed on the pattern's address and length rather than hashing
+    /// its bytes and taking the process-wide lock. A hit is confirmed by comparing
+    /// the stored text, so a freed and reused buffer can never yield a stale regex.
+    ///
+    /// # Errors
+    ///
+    /// Rejects patterns unsupported by either engine.
+    pub fn local(pattern: &str) -> Result<Self, String> {
+        type Entry = (Box<str>, Result<MatchRegex, String>);
+        thread_local! {
+            static MEMO: std::cell::RefCell<foldhash::HashMap<(usize, usize), Entry>> =
+                std::cell::RefCell::default();
+        }
+        let key = (pattern.as_ptr() as usize, pattern.len());
+        MEMO.with_borrow_mut(|memo| {
+            if let Some((text, resolved)) = memo.get(&key)
+                && **text == *pattern
+            {
+                return resolved.clone();
+            }
+            let resolved = Self::cached(pattern);
+            if memo.len() >= CACHE_CAPACITY {
+                memo.clear();
+            }
+            memo.insert(key, (pattern.into(), resolved.clone()));
+            resolved
+        })
+    }
+
     /// # Errors
     ///
     /// Reports bounded-backtracking failures instead of treating them as nonmatches.
@@ -374,6 +406,25 @@ mod tests {
         let second = regex(r"^interface \S+$").expect("valid pattern");
         assert!(Arc::ptr_eq(&first, &second));
         assert!(first.is_match("interface Ethernet1"));
+    }
+
+    #[test]
+    fn match_regex_local_reuses_compiled_patterns_and_detects_reused_addresses() {
+        let pattern = String::from(r"^interface \S+$");
+        let first = MatchRegex::local(&pattern).expect("valid pattern");
+        let second = MatchRegex::local(&pattern).expect("valid pattern");
+        match (&first, &second) {
+            (MatchRegex::Linear(a), MatchRegex::Linear(b)) => assert!(Arc::ptr_eq(a, b)),
+            _ => panic!("expected the linear engine"),
+        }
+        // Same buffer, new content: the address key must not return a stale regex.
+        let mut buffer = pattern;
+        buffer.replace_range(.., r"^router \S+$");
+        let changed = MatchRegex::local(&buffer).expect("valid pattern");
+        assert_eq!(changed.is_match("router ospf"), Ok(true));
+        assert_eq!(changed.is_match("interface Ethernet1"), Ok(false));
+        assert!(MatchRegex::local("(?<=x)y").is_ok());
+        assert!(MatchRegex::local("(unclosed").is_err());
     }
 
     #[test]

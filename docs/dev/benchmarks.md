@@ -15,6 +15,37 @@ gains in CI.
 
 ---
 
+## Rules and remediation layer measurements
+
+These are measurements of the rules and remediation layer on top of the Python
+loading layer, not the final stack. On an Apple M2 Max with CPython 3.13.13,
+each value is the median of three fresh-process medians, with 20 timed calls
+per process after three warmups and garbage collection outside each call. The
+v3 environment used hier-config 3.7.0 from PyPI. The v4 wheel was built with
+`maturin build --release --locked` using Rust 1.98.1, without PGO. Inputs were
+parsed once before timing, so the figures exclude parsing.
+
+| Workload | v3.7.0 | Rules and remediation layer | Speedup |
+|---|---:|---:|---:|
+| IOS remediation, 5% changed | 9.607 ms | 0.157 ms | 61.3x |
+| IOS remediation, 100% changed | 17.939 ms | 0.460 ms | 39.0x |
+| IOS remediation, disjoint configs | 11.945 ms | 0.295 ms | 40.6x |
+| IOS-XR remediation, 200 descriptions changed | 36.927 ms | 0.305 ms | 120.9x |
+| IOS `future()`, 5% changed | 9.318 ms | 0.581 ms | 16.0x |
+| `WorkflowRemediation` remediation and rollback, 5% changed | 20.200 ms | 0.325 ms | 62.1x |
+| IOS `unified_diff()`, 5% changed | 4.856 ms | 0.101 ms | 48.1x |
+
+The IOS input is the 1,000-interface generator from
+`tests/benchmarks/test_benchmarks.py`: 8,431 lines and 7,423 nodes in both
+versions. The 5% and 100% cases change `ip ospf cost` on 50 or all
+interfaces. The disjoint case compares a 500-interface config with 500
+unrelated loopbacks. The IOS-XR case uses the 1,000-interface XR generator
+with 200 descriptions changed. Each workflow call constructs a new
+`WorkflowRemediation` and reads both configs. These synthetic timings do not
+predict production throughput.
+
+---
+
 ## Python loading layer measurements
 
 These are measurements of the loading layer on top of the parser layer, not

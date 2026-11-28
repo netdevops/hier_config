@@ -38,7 +38,7 @@ fn publish(
     driver_obj: Py<PyAny>,
 ) -> PyResult<Py<PyHConfig>> {
     let tree = tree.map_err(|error| format_err(&error))?;
-    create_py_hconfig(py, tree, platform, driver_obj)
+    create_py_hconfig(py, tree, platform, driver_obj, None)
 }
 
 /// Converts a `serde_json` value into the equivalent Python object.

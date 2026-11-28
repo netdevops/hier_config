@@ -337,22 +337,48 @@ impl Tree {
 
     /// Yields configuration texts along the lineage from top-level child down to `node_id`.
     pub fn path(&self, node_id: NodeId) -> Vec<String> {
-        self.lineage(node_id)
-            .into_iter()
-            .filter_map(|id| self.arena.get(id).map(|n| n.text.to_string()))
-            .collect()
+        let mut refs = Vec::new();
+        self.path_refs(node_id, &mut refs);
+        refs.into_iter().map(str::to_owned).collect()
+    }
+
+    /// Replaces the buffer with text slices from the top-level child down to `node_id`.
+    fn path_refs<'a>(&'a self, node_id: NodeId, buf: &mut Vec<&'a str>) {
+        buf.clear();
+        let mut curr = Some(node_id);
+        while let Some(node) = curr
+            .filter(|&id| id != self.root)
+            .and_then(|id| self.arena.get(id))
+        {
+            buf.push(&node.text);
+            curr = node.parent;
+        }
+        buf.reverse();
     }
 
     /// Checks if a node's lineage matches a sequence of match rules.
+    ///
+    /// Walks the parent chain against the rules in reverse rather than materializing
+    /// [`Self::lineage`]; this runs for every rule of every node during remediation.
     pub fn is_lineage_match(&self, node_id: NodeId, rules: &[MatchRule]) -> bool {
-        let lin = self.lineage(node_id);
-        if lin.len() != rules.len() {
-            return false;
+        if node_id == self.root || !self.arena.contains(node_id) {
+            return rules.is_empty();
         }
-        lin.iter()
-            .rev()
-            .zip(rules.iter().rev())
-            .all(|(&id, rule)| self.arena.get(id).is_some_and(|n| rule.is_match(&n.text)))
+
+        let mut curr = Some(node_id);
+        for rule in rules.iter().rev() {
+            let Some(id) = curr.filter(|&id| id != self.root) else {
+                return false;
+            };
+            let Some(node) = self.arena.get(id) else {
+                return false;
+            };
+            if !rule.is_match(&node.text) {
+                return false;
+            }
+            curr = node.parent;
+        }
+        curr.is_none_or(|id| id == self.root)
     }
 
     /// Checks if duplicate children are allowed under `parent_id`.
@@ -524,10 +550,6 @@ impl Tree {
     /// validated like [`Self::add_child`].
     ///
     /// The first child carrying a text stays the one returned by lookups.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "staged primitive; the remediation layer calls it")
-    )]
     pub(crate) fn append_shared_child(
         &mut self,
         parent_id: NodeId,
@@ -545,13 +567,6 @@ impl Tree {
     }
 
     /// Appends an unlinked child of `parent_id` to its children.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "only append_shared_child links unattached children"
-        )
-    )]
     fn attach_child(&mut self, parent_id: NodeId, child_id: NodeId) {
         let text = Arc::clone(&self.arena[child_id].text);
         self.arena[parent_id].children.append(&text, child_id, true);
@@ -962,7 +977,7 @@ impl Tree {
     /// `order_weight` is left at its default on the overwhelming majority of nodes, so
     /// this lets the recursive walk iterate the existing slice instead of building and
     /// sorting a throwaway `Vec` at every level.
-    fn children_already_ordered(&self, children: &[NodeId]) -> bool {
+    pub(crate) fn children_already_ordered(&self, children: &[NodeId]) -> bool {
         let mut previous = i32::MIN;
         for &id in children {
             let weight = self.arena.get(id).map_or(0, |n| n.order_weight);
@@ -1389,15 +1404,15 @@ impl Tree {
             &self.driver.declaration_prefix
         };
         if !decl.is_empty() && text.starts_with(decl) {
-            let parts: Vec<&str> = text.split_whitespace().collect();
-            if parts.len() > 1 {
+            // Compare the object name (second word) without collecting each
+            // sibling's words: this runs once per sibling for every candidate.
+            if let Some(name) = text.split_whitespace().nth(1) {
                 for &other_id in other_children {
                     let other_text = &other_tree.arena[other_id].text;
-                    if other_text.starts_with(decl) {
-                        let other_parts: Vec<&str> = other_text.split_whitespace().collect();
-                        if other_parts.len() > 1 && parts[1] == other_parts[1] {
-                            return Some(other_id);
-                        }
+                    if other_text.starts_with(decl)
+                        && other_text.split_whitespace().nth(1) == Some(name)
+                    {
+                        return Some(other_id);
                     }
                 }
             }
@@ -1472,8 +1487,6 @@ impl Tree {
         other_tree: &Self,
         other_children: &[NodeId],
     ) -> Option<NodeId> {
-        let self_path = self.path(node_id);
-        let self_path_refs: Vec<&str> = self_path.iter().map(String::as_str).collect();
         let (rules, driver) = if self.driver.rules.idempotent_commands.is_empty() {
             (
                 &other_tree.driver.rules.idempotent_commands,
@@ -1482,20 +1495,32 @@ impl Tree {
         } else {
             (&self.driver.rules.idempotent_commands, &self.driver)
         };
+        if rules.is_empty() {
+            return None;
+        }
+
+        let mut self_path_refs = Vec::new();
+        self.path_refs(node_id, &mut self_path_refs);
+        let mut other_path_refs = Vec::new();
+        let (mut self_key, mut other_key) = (Vec::new(), Vec::new());
+
         for rule in rules {
             if !self.is_lineage_match(node_id, &rule.match_rules) {
                 continue;
             }
 
-            let self_key = driver.idempotency_key(&self_path_refs, &rule.match_rules);
+            driver
+                .try_idempotency_key_into(&self_path_refs, &rule.match_rules, &mut self_key)
+                .expect("invalid idempotency rule");
 
             for &other_id in other_children {
                 if !other_tree.is_lineage_match(other_id, &rule.match_rules) {
                     continue;
                 }
-                let other_path = other_tree.path(other_id);
-                let other_path_refs: Vec<&str> = other_path.iter().map(String::as_str).collect();
-                let other_key = driver.idempotency_key(&other_path_refs, &rule.match_rules);
+                other_tree.path_refs(other_id, &mut other_path_refs);
+                driver
+                    .try_idempotency_key_into(&other_path_refs, &rule.match_rules, &mut other_key)
+                    .expect("invalid idempotency rule");
 
                 if !self_key.is_empty() && self_key == other_key {
                     return Some(other_id);
@@ -1568,6 +1593,25 @@ impl Tree {
         }
 
         Ok(None)
+    }
+
+    /// Reports whether a node at `depth` could match a `sectional_overwrite` rule
+    /// and a `sectional_overwrite_no_negate` rule, respectively.
+    ///
+    /// A lineage rule list of length N matches only nodes at depth N, so remediation
+    /// asks once per parent rather than evaluating every rule for every child.
+    pub fn sectional_overwrite_candidates(&self, depth: usize) -> (bool, bool) {
+        let rules = &self.driver.rules;
+        (
+            rules
+                .sectional_overwrite
+                .iter()
+                .any(|r| r.match_rules.len() == depth),
+            rules
+                .sectional_overwrite_no_negate
+                .iter()
+                .any(|r| r.match_rules.len() == depth),
+        )
     }
 
     /// Checks if a node should use sectional overwrite with negation.
@@ -1657,11 +1701,15 @@ impl Tree {
         if !self.arena.contains(node_id) {
             return;
         }
-        if let Some(last_id) = self.arena[node_id].children.as_slice().last().copied()
-            && let Some(exit_text) = self.sectional_exit(node_id)
-            && self.arena.contains(last_id)
-            && self.arena[last_id].text.as_ref() == exit_text
-        {
+        let Some(last_id) = self.arena[node_id].children.as_slice().last().copied() else {
+            return;
+        };
+        let is_exit = self.arena.contains(last_id)
+            && self
+                .driver
+                .sectional_exit_line(true, |rules| self.is_lineage_match(node_id, rules))
+                .is_some_and(|(exit_text, _)| self.arena[last_id].text.as_ref() == exit_text);
+        if is_exit {
             self.delete_child(last_id);
         }
     }
@@ -2137,6 +2185,24 @@ mod tests {
         tree.shrink_node_storage();
         assert_eq!(tree.storage_len(), 2);
         assert!(tree.arena().capacity() <= 2 * tree.storage_len());
+    }
+
+    #[test]
+    fn sectional_overwrite_candidates_reflect_rule_depths() {
+        let mut tree = Tree::for_platform(Platform::CiscoXr);
+        // XR's overwrite rules are all top-level.
+        assert_eq!(tree.sectional_overwrite_candidates(1), (true, true));
+        assert_eq!(tree.sectional_overwrite_candidates(2), (false, false));
+
+        tree.driver.rules.sectional_overwrite.clear();
+        tree.driver
+            .rules
+            .sectional_overwrite
+            .push(crate::models::SectionalOverwriteRule {
+                match_rules: vec![MatchRule::startswith("route-policy"), MatchRule::new()],
+            });
+        assert_eq!(tree.sectional_overwrite_candidates(1), (false, true));
+        assert_eq!(tree.sectional_overwrite_candidates(2), (true, false));
     }
 
     #[test]

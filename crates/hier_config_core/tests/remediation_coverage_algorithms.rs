@@ -10,6 +10,36 @@ fn generic(text: &str) -> Tree {
 }
 
 #[test]
+fn future_negated_counterpart_matches_exact_text_and_custom_prefix() {
+    let driver = Driver {
+        negation_prefix: "undo ".to_string(),
+        ..Driver::default()
+    };
+    let source = parse_tree(
+        driver.clone(),
+        "undo service longer\nundo service\nundo café\nuntouched",
+    )
+    .unwrap();
+    let changes = parse_tree(driver, "service\ncafé\nnew").unwrap();
+    let (future, report) = future_with_report(&source, &changes, false).unwrap();
+    assert_eq!(
+        future.dump_simple(false),
+        ["new", "undo service longer", "untouched"]
+    );
+    assert!(report.unresolved_negations.is_empty());
+    assert!(report.idempotency_replacements.is_empty());
+    assert_eq!(
+        source.dump_simple(false),
+        [
+            "undo service longer",
+            "undo service",
+            "undo café",
+            "untouched"
+        ]
+    );
+}
+
+#[test]
 fn difference_ignores_acl_sequence_numbers_but_preserves_missing_entries() {
     let source = generic(
         "ip access-list extended FILTER\n  10 permit ip any any\n  20 deny tcp any any\nipv4 access-list OTHER\n  100 permit ip any any\nipv6 access-list V6\n  5 permit ipv6 any any\nno logging console\ndefault interface Ethernet1\ninterface Ethernet1\n  description retained\n  shutdown\nremoved section\n  child\n    grandchild",

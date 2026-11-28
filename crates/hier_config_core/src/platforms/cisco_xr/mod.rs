@@ -31,25 +31,28 @@ pub fn run_post_load(tree: &mut Tree) {
 }
 
 pub fn fixup_xr_comments(tree: &mut Tree) {
+    // Parsing already drops bare `!` separators, so most trees have no comment
+    // line at all; a flat pass over the arena settles that cheaply.
     if !tree
         .arena()
         .iter()
-        .any(|(_, node)| node.parent.is_some() && node.text.starts_with('!'))
+        .any(|(id, node)| id != tree.root && node.text.starts_with('!'))
     {
         return;
     }
-
-    let all_parents = std::iter::once(tree.root)
+    // Only a parent with a `!` child has anything to fix, and most have none, so
+    // find those first rather than copying every parent's child list.
+    let parents: Vec<_> = std::iter::once(tree.root)
         .chain(tree.descendants(tree.root))
         .filter(|&id| {
-            tree[id].children.iter().any(|child| {
-                tree.get(child)
-                    .is_some_and(|node| node.text.starts_with('!'))
-            })
+            tree[id]
+                .children
+                .iter()
+                .any(|child| tree[child].text.starts_with('!'))
         })
-        .collect::<Vec<_>>();
+        .collect();
 
-    for parent_id in all_parents {
+    for parent_id in parents {
         if tree.get(parent_id).is_none() {
             continue;
         }

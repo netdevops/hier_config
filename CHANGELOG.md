@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Speed up rule handling and remediation. Python driver rules are now
+  re-synced only when their content changes, and derived trees share the
+  synced rules. Compiled match regexes and lineage lookups are reused.
+  Remediation and diffs use positional matching and build deltas
+  incrementally. The duplicate Python pass that split VLAN lists on
+  ARUBA_AOSCX and CISCO_IOS was removed, because the core already performs
+  it. Python signatures and custom-driver contracts are unchanged. See
+  `docs/dev/benchmarks.md` for measurements against v3.7.0.
 - Reduce Python loading overhead by passing built-in inputs to the native
   fast loader and parsing workflow inputs concurrently. String splitting,
   subclass iteration and running-config error precedence remain compatible.

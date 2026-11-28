@@ -8,8 +8,10 @@ an API break. Some measured hot paths are dominated by CPython object constructi
 This document records the earlier profile and two proposed API-related
 optimisations, not an exhaustive list of remaining work. Subsequent parser
 changes found compatible native headroom; see the separately measured
-[parser layer](benchmarks.md#parser-layer-measurements) and
-[Python loading layer](benchmarks.md#python-loading-layer-measurements). See `CHANGELOG.md` for
+[parser layer](benchmarks.md#parser-layer-measurements),
+[Python loading layer](benchmarks.md#python-loading-layer-measurements) and
+[rules and remediation layer](benchmarks.md#rules-and-remediation-layer-measurements).
+See `CHANGELOG.md` for
 history, [Architecture](architecture.md#core-tree-model) for data-layout
 invariants, and the [3.x → 4.0 migration guide](../user/rust-core-changes.md)
 for consumer-facing consequences.

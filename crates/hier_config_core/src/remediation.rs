@@ -38,21 +38,81 @@ pub fn config_to_get_to_into(
     RemediationContext::new(source, target, delta).compute()
 }
 
+/// Delta sections entered while walking two trees, created only once a change
+/// is emitted beneath them.
+///
+/// `base` is an existing delta node. Each pending section is appended (and
+/// indexed) under its parent the first time [`Self::node`] is called inside it.
+/// Nothing else is added to a parent while a child section is open, so sibling
+/// order matches creating every section eagerly and dropping the empty ones.
+#[derive(Debug)]
+struct LazyDelta {
+    base: NodeId,
+    sections: Vec<(Arc<str>, Option<NodeId>)>,
+}
+
+impl LazyDelta {
+    const fn new(base: NodeId) -> Self {
+        Self {
+            base,
+            sections: Vec::new(),
+        }
+    }
+
+    fn enter(&mut self, text: &Arc<str>) {
+        self.sections.push((Arc::clone(text), None));
+    }
+
+    fn leave(&mut self) {
+        self.sections.pop();
+    }
+
+    /// Depth of the section being walked; the root is depth 0.
+    const fn depth(&self) -> usize {
+        self.sections.len()
+    }
+
+    /// The current delta node if it already exists.
+    fn existing(&self) -> Option<NodeId> {
+        self.sections.last().map_or(Some(self.base), |&(_, id)| id)
+    }
+
+    /// The current delta node, creating any pending sections on the way.
+    fn node(&mut self, delta: &mut Tree) -> Result<NodeId, TreeError> {
+        if let Some(id) = self.existing() {
+            return Ok(id);
+        }
+        let created = self.sections.iter().rposition(|&(_, id)| id.is_some());
+        let mut parent = created
+            .and_then(|index| self.sections[index].1)
+            .unwrap_or(self.base);
+        let first_pending = created.map_or(0, |index| index + 1);
+        for (text, id) in &mut self.sections[first_pending..] {
+            parent = delta.append_shared_child(parent, text)?;
+            *id = Some(parent);
+        }
+        Ok(parent)
+    }
+}
+
 /// Context managing the computation of remediation changes between a source and target tree into a delta tree.
 #[derive(Debug)]
 pub struct RemediationContext<'a> {
     pub source: &'a Tree,
     pub target: &'a Tree,
     pub delta: &'a mut Tree,
+    lazy: LazyDelta,
 }
 
 impl<'a> RemediationContext<'a> {
     /// Creates a new remediation context.
     pub const fn new(source: &'a Tree, target: &'a Tree, delta: &'a mut Tree) -> Self {
+        let lazy = LazyDelta::new(delta.root);
         Self {
             source,
             target,
             delta,
+            lazy,
         }
     }
 
@@ -62,47 +122,42 @@ impl<'a> RemediationContext<'a> {
     ///
     /// Returns [`TreeError`] if constructing the remediation tree fails.
     pub fn compute(&mut self) -> Result<(), TreeError> {
-        let delta_root = self.delta.root;
-        self.compute_node(self.source.root, self.target.root, delta_root)
+        self.lazy = LazyDelta::new(self.delta.root);
+        self.compute_node(self.source.root, self.target.root)
     }
 
-    fn compute_node(
-        &mut self,
-        source_node: NodeId,
-        target_node: NodeId,
-        delta_node: NodeId,
-    ) -> Result<(), TreeError> {
-        self.compute_left(source_node, target_node, delta_node)?;
-        self.compute_right(source_node, target_node, delta_node)?;
+    fn compute_node(&mut self, source_node: NodeId, target_node: NodeId) -> Result<(), TreeError> {
+        self.compute_left(source_node, target_node)?;
+        self.compute_right(source_node, target_node)?;
         Ok(())
     }
 
-    fn compute_left(
-        &mut self,
-        source_node: NodeId,
-        target_node: NodeId,
-        delta_node: NodeId,
-    ) -> Result<(), TreeError> {
-        let target_children: Vec<NodeId> = self.target[target_node].children.iter().collect();
+    fn compute_left(&mut self, source_node: NodeId, target_node: NodeId) -> Result<(), TreeError> {
+        let target_children = self.target[target_node].children.as_slice();
 
-        for self_child_id in self.source[source_node].children.iter() {
+        let target_index = &self.target[target_node].children;
+        for (position, self_child_id) in self.source[source_node].children.iter().enumerate() {
             let self_text = &self.source[self_child_id].text;
 
-            if self.target[target_node].children.contains(self_text) {
+            if target_index
+                .get_at(position, self_text, self.target.arena())
+                .is_some()
+            {
                 continue;
             }
 
             if self
                 .source
-                .is_idempotent_command(self_child_id, self.target, &target_children)
+                .is_idempotent_command(self_child_id, self.target, target_children)
             {
                 continue;
             }
 
             // v3 adds the child under its *original* text and negates it in
             // place, so the duplicate check keys on the pre-negation text.
-            let self_text = self_text.to_string();
+            let self_text = String::from(&**self_text);
             let negated_text = self.source.try_compute_negation(self_child_id)?;
+            let delta_node = self.lazy.node(self.delta)?;
             let negated_id = self.delta.add_child(delta_node, &self_text, true, false)?;
             self.delta.set_text(negated_id, &negated_text);
 
@@ -118,47 +173,53 @@ impl<'a> RemediationContext<'a> {
         Ok(())
     }
 
-    fn compute_right(
-        &mut self,
-        source_node: NodeId,
-        target_node: NodeId,
-        delta_node: NodeId,
-    ) -> Result<(), TreeError> {
-        for target_child_id in self.target[target_node].children.iter() {
-            let target_text = &self.target[target_child_id].text;
+    fn compute_right(&mut self, source_node: NodeId, target_node: NodeId) -> Result<(), TreeError> {
+        let target = self.target;
+        let (may_overwrite, may_overwrite_no_negate) = self
+            .source
+            .sectional_overwrite_candidates(self.lazy.depth() + 1);
+        for (position, target_child_id) in target[target_node].children.iter().enumerate() {
+            let target_text = &target[target_child_id].text;
 
-            if let Some(self_child_id) = self.source[source_node].children.get(target_text) {
-                if self.source.use_sectional_overwrite(self_child_id) {
-                    self.overwrite_with(self_child_id, target_child_id, delta_node, true)?;
+            if let Some(self_child_id) =
+                self.source[source_node]
+                    .children
+                    .get_at(position, target_text, self.source.arena())
+            {
+                if may_overwrite && self.source.use_sectional_overwrite(self_child_id) {
+                    self.overwrite_lazy(self_child_id, target_child_id, true)?;
                     continue;
                 }
 
-                if self
-                    .source
-                    .use_sectional_overwrite_without_negation(self_child_id)
+                if may_overwrite_no_negate
+                    && self
+                        .source
+                        .use_sectional_overwrite_without_negation(self_child_id)
                 {
-                    self.overwrite_with(self_child_id, target_child_id, delta_node, false)?;
+                    self.overwrite_lazy(self_child_id, target_child_id, false)?;
                     continue;
                 }
 
-                // Create temporary child in delta to collect subtree changes
-                // v3 uses `instantiate_child` + `children.append` here, which
-                // performs no duplicate check: the temporary subtree may share
-                // its text with a negation already emitted by `compute_left`.
-                let subtree_id = self
-                    .delta
-                    .add_child(delta_node, target_text, false, false)?;
-                self.compute_node(self_child_id, target_child_id, subtree_id)?;
-
-                if self.delta[subtree_id].children.is_empty() {
-                    self.delta.delete_child(subtree_id);
-                }
+                // The subtree section is only created once a change lands in it,
+                // so unchanged sections cost no allocation. v3 uses
+                // `instantiate_child` + `children.append` here, which performs no
+                // duplicate check: the subtree may share its text with a negation
+                // already emitted by `compute_left`.
+                self.lazy.enter(target_text);
+                let result = self.compute_node(self_child_id, target_child_id);
+                self.lazy.leave();
+                result?;
             } else {
                 // Target child is absent from source
-                if self.delta[delta_node].children.contains(target_text) {
+                if self
+                    .lazy
+                    .existing()
+                    .is_some_and(|id| self.delta[id].children.contains(target_text))
+                {
                     continue;
                 }
 
+                let delta_node = self.lazy.node(self.delta)?;
                 let new_item_id =
                     self.delta
                         .add_deep_copy_of(delta_node, self.target, target_child_id, false)?;
@@ -190,7 +251,20 @@ impl<'a> RemediationContext<'a> {
         delta_node: NodeId,
         negate: bool,
     ) -> Result<(), TreeError> {
+        let outer = std::mem::replace(&mut self.lazy, LazyDelta::new(delta_node));
+        let result = self.overwrite_lazy(source_child_id, target_child_id, negate);
+        self.lazy = outer;
+        result
+    }
+
+    fn overwrite_lazy(
+        &mut self,
+        source_child_id: NodeId,
+        target_child_id: NodeId,
+        negate: bool,
+    ) -> Result<(), TreeError> {
         if !children_equal(self.source, source_child_id, self.target, target_child_id) {
+            let delta_node = self.lazy.node(self.delta)?;
             let self_text = &self.source[source_child_id].text;
             // An empty source section carries nothing to drop, so skip the
             // negation and only re-create it. Negating here would emit a
@@ -341,6 +415,10 @@ fn future_pre(
     let mut negated_or_recursed = HashSet::default();
     let mut config_children_ignore = HashSet::default();
 
+    if !source.driver.rules.has_negate_with() {
+        return (negated_or_recursed, config_children_ignore);
+    }
+
     for self_child_id in source[source_node].children.iter() {
         let self_text = &source[self_child_id].text;
         if let Some(negation_text) = source.negate_with(self_child_id)
@@ -389,6 +467,18 @@ impl<'a> FutureContext<'a> {
         self.compute_node(self.source.root, self.config.root, future_root)
     }
 
+    fn find_negated_counterpart(
+        source: &Tree,
+        source_node: NodeId,
+        text: &str,
+        lookup: &mut String,
+    ) -> Option<NodeId> {
+        lookup.clear();
+        lookup.push_str(&source.driver.negation_prefix);
+        lookup.push_str(text);
+        source[source_node].children.get(lookup)
+    }
+
     fn compute_node(
         &mut self,
         source_node: NodeId,
@@ -398,9 +488,10 @@ impl<'a> FutureContext<'a> {
         let (mut negated_or_recursed, config_children_ignore) =
             future_pre(self.source, source_node, self.config, config_node);
 
-        let source_children: Vec<NodeId> = self.source[source_node].children.iter().collect();
+        let source_children = self.source[source_node].children.as_slice();
+        let mut negated_text = String::new();
 
-        for config_child_id in self.config[config_node].children.iter() {
+        for (position, config_child_id) in self.config[config_node].children.iter().enumerate() {
             let config_text = &self.config[config_child_id].text;
 
             if config_children_ignore.contains(&**config_text) {
@@ -425,7 +516,7 @@ impl<'a> FutureContext<'a> {
                 negated_or_recursed.insert(Arc::from(text_without_neg));
             } else if let Some(self_child_id) =
                 self.config
-                    .idempotent_for(config_child_id, self.source, &source_children)
+                    .idempotent_for(config_child_id, self.source, source_children)
             {
                 let added = self.future_config.add_deep_copy_of(
                     future_node_id,
@@ -441,12 +532,14 @@ impl<'a> FutureContext<'a> {
                 && Self::match_prefix_negations(
                     self.source,
                     source_node,
-                    &format!("{text_without_neg} "),
+                    text_without_neg,
                     &mut negated_or_recursed,
                 )
             {
                 // Prefix negations inserted by helper
-            } else if let Some(self_child_id) = self.source[source_node].children.get(config_text) {
+            } else if let Some(self_child_id) =
+                self.source_child(source_node, position, config_text)
+            {
                 let future_child = self.future_config.add_shallow_copy_of(
                     future_node_id,
                     self.source,
@@ -463,10 +556,12 @@ impl<'a> FutureContext<'a> {
                     false,
                 )?;
                 self.report.unresolved_negations.push(added);
-            } else if let Some(self_child_id) = self.source[source_node].children.get(&format!(
-                "{}{}",
-                self.source.driver.negation_prefix, config_text
-            )) {
+            } else if let Some(self_child_id) = Self::find_negated_counterpart(
+                self.source,
+                source_node,
+                config_text,
+                &mut negated_text,
+            ) {
                 negated_or_recursed.insert(Arc::clone(&self.source[self_child_id].text));
             } else {
                 self.future_config.add_deep_copy_of(
@@ -494,13 +589,20 @@ impl<'a> FutureContext<'a> {
         Ok(())
     }
 
+    /// The first source child with `text`, trying the child at `position` first.
+    fn source_child(&self, source_node: NodeId, position: usize, text: &str) -> Option<NodeId> {
+        self.source[source_node]
+            .children
+            .get_at(position, text, self.source.arena())
+    }
+
     /// Recursively prunes emptied branches where children in source were negated.
     pub fn prune_emptied_branches(&mut self, source_node: NodeId, future_node_id: NodeId) {
         let children: Vec<NodeId> = self.future_config[future_node_id].children.iter().collect();
 
-        for child_id in children {
+        for (position, &child_id) in children.iter().enumerate() {
             let child_text = &self.future_config[child_id].text;
-            if let Some(src_child_id) = self.source[source_node].children.get(child_text) {
+            if let Some(src_child_id) = self.source_child(source_node, position, child_text) {
                 self.prune_emptied_branches(src_child_id, child_id);
                 if self.future_config[child_id].children.is_empty()
                     && !self.source[src_child_id].children.is_empty()
@@ -514,13 +616,17 @@ impl<'a> FutureContext<'a> {
     fn match_prefix_negations(
         source: &Tree,
         source_node: NodeId,
-        prefix: &str,
+        stem: &str,
         negated_or_recursed: &mut HashSet<Arc<str>>,
     ) -> bool {
         let mut matched = false;
         for id in source[source_node].children.iter() {
-            if source[id].text.starts_with(prefix) {
-                negated_or_recursed.insert(Arc::clone(&source[id].text));
+            let text = &source[id].text;
+            if text
+                .strip_prefix(stem)
+                .is_some_and(|rest| rest.starts_with(' '))
+            {
+                negated_or_recursed.insert(Arc::clone(text));
                 matched = true;
             }
         }
@@ -550,6 +656,7 @@ pub fn difference(source: &Tree, target: &Tree) -> Result<Tree, TreeError> {
     let mut trees = DiffTrees {
         source,
         target,
+        lazy: LazyDelta::new(delta.root),
         delta: &mut delta,
     };
     trees.compute()?;
@@ -560,25 +667,24 @@ struct DiffTrees<'a> {
     source: &'a Tree,
     target: &'a Tree,
     delta: &'a mut Tree,
+    lazy: LazyDelta,
 }
 
 impl DiffTrees<'_> {
     fn compute(&mut self) -> Result<(), TreeError> {
-        let delta_root = self.delta.root;
-        self.compute_node(self.source.root, self.target.root, delta_root, None, false)
+        self.compute_node(self.source.root, self.target.root, None, false)
     }
 
     fn compute_node(
         &mut self,
         source_node: NodeId,
         target_node: NodeId,
-        delta_node: NodeId,
         target_acl_children: Option<&HashMap<String, NodeId>>,
         in_acl: bool,
     ) -> Result<(), TreeError> {
         let acl_prefixes = ["ip access-list ", "ipv4 access-list ", "ipv6 access-list "];
 
-        for self_child_id in self.source[source_node].children.iter() {
+        for (position, self_child_id) in self.source[source_node].children.iter().enumerate() {
             let self_text = &self.source[self_child_id].text;
 
             if self_text.starts_with(&self.source.driver.negation_prefix)
@@ -591,13 +697,15 @@ impl DiffTrees<'_> {
                 let stripped = strip_acl_sequence_number(self_text);
                 target_acl_children.and_then(|map| map.get(&stripped).copied())
             } else {
-                self.target[target_node].children.get(self_text)
+                self.target[target_node]
+                    .children
+                    .get_at(position, self_text, self.target.arena())
             };
 
             if let Some(target_child_id) = target_child {
-                let delta_child = self.delta.add_child(delta_node, self_text, false, false)?;
+                self.lazy.enter(self_text);
 
-                if acl_prefixes
+                let result = if acl_prefixes
                     .iter()
                     .any(|prefix| self_text.starts_with(prefix))
                 {
@@ -607,21 +715,14 @@ impl DiffTrees<'_> {
                         acl_map.insert(stripped, c_id);
                     }
 
-                    self.compute_node(
-                        self_child_id,
-                        target_child_id,
-                        delta_child,
-                        Some(&acl_map),
-                        true,
-                    )?;
+                    self.compute_node(self_child_id, target_child_id, Some(&acl_map), true)
                 } else {
-                    self.compute_node(self_child_id, target_child_id, delta_child, None, false)?;
-                }
-
-                if self.delta[delta_child].children.is_empty() {
-                    self.delta.delete_child(delta_child);
-                }
+                    self.compute_node(self_child_id, target_child_id, None, false)
+                };
+                self.lazy.leave();
+                result?;
             } else {
+                let delta_node = self.lazy.node(self.delta)?;
                 self.delta
                     .add_deep_copy_of(delta_node, self.source, self_child_id, false)?;
             }
@@ -633,56 +734,88 @@ impl DiffTrees<'_> {
 
 /// Computes unified diff comparison lines between `source` and `target`.
 pub fn unified_diff(source: &Tree, target: &Tree) -> Vec<String> {
-    unified_diff_node(source, source.root, target, target.root)
+    let mut lines = Vec::new();
+    UnifiedDiff { source, target }.node(source.root, target.root, 1, &mut lines);
+    lines
 }
 
-fn unified_diff_node(
-    source: &Tree,
-    source_node: NodeId,
-    target: &Tree,
-    target_node: NodeId,
-) -> Vec<String> {
-    let mut lines = Vec::new();
+struct UnifiedDiff<'a> {
+    source: &'a Tree,
+    target: &'a Tree,
+}
 
-    // Elements in source
-    for self_child in source[source_node].children.iter() {
-        let self_text = &source[self_child].text;
-        if let Some(target_child) = target[target_node].children.get(self_text) {
-            let child_diff = unified_diff_node(source, self_child, target, target_child);
-            if !child_diff.is_empty() {
-                lines.push(format!("{}{}", source.indentation(self_child), self_text));
-                lines.extend(child_diff);
+impl UnifiedDiff<'_> {
+    /// Appends the diff of the children of `source_node` and `target_node`, which
+    /// sit at `depth`, to `lines`.
+    fn node(
+        &self,
+        source_node: NodeId,
+        target_node: NodeId,
+        depth: usize,
+        lines: &mut Vec<String>,
+    ) {
+        let (source, target) = (self.source, self.target);
+        let source_children = &source[source_node].children;
+        let target_children = &target[target_node].children;
+        let source_indent = source.driver.rules.indentation * (depth - 1);
+        let target_indent = target.driver.rules.indentation * (depth - 1);
+
+        // Elements in source
+        for (position, self_child) in source_children.iter().enumerate() {
+            let self_text = &source[self_child].text;
+            if let Some(target_child) = target_children.get_at(position, self_text, target.arena())
+            {
+                let start = lines.len();
+                self.node(self_child, target_child, depth + 1, lines);
+                if lines.len() > start {
+                    lines.insert(start, diff_line(source_indent, "", self_text));
+                }
+            } else {
+                lines.push(diff_line(source_indent, "- ", self_text));
+                push_subtree(source, self_child, depth + 1, "- ", lines);
             }
-        } else {
-            lines.push(format!("{}- {}", source.indentation(self_child), self_text));
-            for desc_id in source.descendants_sorted(self_child) {
-                lines.push(format!(
-                    "{}- {}",
-                    source.indentation(desc_id),
-                    source[desc_id].text
-                ));
+        }
+
+        // Elements in target missing from source
+        for (position, target_child) in target_children.iter().enumerate() {
+            let target_text = &target[target_child].text;
+            if source_children
+                .get_at(position, target_text, source.arena())
+                .is_none()
+            {
+                lines.push(diff_line(target_indent, "+ ", target_text));
+                push_subtree(target, target_child, depth + 1, "+ ", lines);
             }
         }
     }
+}
 
-    // Elements in target missing from source
-    for target_child in target[target_node].children.iter() {
-        let target_text = &target[target_child].text;
-        if !source[source_node].children.contains(target_text) {
-            lines.push(format!(
-                "{}+ {}",
-                target.indentation(target_child),
-                target_text
-            ));
-            for desc_id in target.descendants_sorted(target_child) {
-                lines.push(format!(
-                    "{}+ {}",
-                    target.indentation(desc_id),
-                    target[desc_id].text
-                ));
-            }
-        }
+/// Appends every descendant of `node_id`, whose children sit at `depth`, in
+/// sorted pre-order with `marker`.
+fn push_subtree(tree: &Tree, node_id: NodeId, depth: usize, marker: &str, lines: &mut Vec<String>) {
+    let indentation = tree.driver.rules.indentation;
+    let children = tree[node_id].children.as_slice();
+    let sorted;
+    let ordered = if tree.children_already_ordered(children) {
+        children
+    } else {
+        sorted = tree.sorted_children(node_id);
+        &sorted
+    };
+    for &child_id in ordered {
+        lines.push(diff_line(
+            indentation * (depth - 1),
+            marker,
+            &tree[child_id].text,
+        ));
+        push_subtree(tree, child_id, depth + 1, marker, lines);
     }
+}
 
-    lines
+fn diff_line(width: usize, marker: &str, text: &str) -> String {
+    let mut line = String::with_capacity(width + marker.len() + text.len());
+    line.extend(std::iter::repeat_n(' ', width));
+    line.push_str(marker);
+    line.push_str(text);
+    line
 }
