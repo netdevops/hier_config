@@ -70,7 +70,7 @@ fn custom_callbacks_run_in_order_after_sectional_exit_cleanup() {
             .unwrap();
     }
     fn second(tree: &mut Tree) {
-        assert!(tree.arena[tree.root].children.contains("first callback"));
+        assert!(tree[tree.root].children.contains("first callback"));
         tree.add_child(tree.root, "second callback", false, false)
             .unwrap();
     }

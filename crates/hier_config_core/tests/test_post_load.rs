@@ -89,9 +89,38 @@ fn test_cisco_xr_comments_fixup() {
     let iface_id = tree
         .get_child_by_text(tree.root, "interface GigabitEthernet0/0/0/0")
         .unwrap();
-    assert!(
-        tree.arena[iface_id]
-            .comments()
-            .contains("interface comment")
+    assert!(tree[iface_id].comments().contains("interface comment"));
+}
+
+#[test]
+fn cisco_xr_comment_fixup_preserves_nested_and_comment_free_sections() {
+    use hier_config_core::platforms::cisco_xr::fixup_xr_comments;
+
+    let mut tree = Tree::for_platform(Platform::CiscoXr);
+    let interface = tree
+        .add_child(tree.root, "interface Gi0", true, false)
+        .unwrap();
+    let description = tree
+        .add_child(interface, "description unchanged", true, false)
+        .unwrap();
+    let before = tree.dump_simple(false);
+    fixup_xr_comments(&mut tree);
+    assert_eq!(tree.dump_simple(false), before);
+
+    let comment = tree
+        .add_child(interface, "!! nested note", true, false)
+        .unwrap();
+    let mtu = tree.add_child(interface, "mtu 9000", true, false).unwrap();
+    let trailing = tree
+        .add_child(interface, "! trailing note", true, false)
+        .unwrap();
+    fixup_xr_comments(&mut tree);
+    assert!(tree.get(comment).is_none());
+    assert!(tree.get(trailing).is_none());
+    assert!(tree[mtu].comments().contains("! nested note"));
+    assert!(tree[description].comments().is_empty());
+    assert_eq!(
+        tree.dump_simple(false),
+        ["interface Gi0", "  description unchanged", "  mtu 9000"]
     );
 }
