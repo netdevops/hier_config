@@ -462,9 +462,25 @@ impl PyHConfig {
 
         // Tuple items cannot change while the tuple is alive, even without the GIL.
         if let Ok(tuple) = lines.cast::<PyTuple>() {
-            let mut borrowed = Vec::with_capacity(tuple.len());
+            // Exact `str` items, by far the common case, need only a type-pointer
+            // comparison; the general extraction also accepts `str` subclasses.
+            let len = tuple.len();
+            let mut exact = Vec::with_capacity(len);
             for item in tuple.iter_borrowed() {
-                borrowed.push(item.extract::<&str>()?);
+                let Ok(item) = item.cast_exact::<PyString>() else {
+                    break;
+                };
+                exact.push(item);
+            }
+            let mut borrowed = Vec::with_capacity(len);
+            if exact.len() == len {
+                for item in &exact {
+                    borrowed.push(item.to_str()?);
+                }
+            } else {
+                for item in tuple.iter_borrowed() {
+                    borrowed.push(item.extract::<&str>()?);
+                }
             }
             return py.detach(move || {
                 let mut tree = shared.tree.write_py()?;

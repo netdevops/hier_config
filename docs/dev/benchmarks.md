@@ -44,6 +44,17 @@ with 200 descriptions changed. Each workflow call constructs a new
 `WorkflowRemediation` and reads both configs. These synthetic timings do not
 predict production throughput.
 
+Faster shared post-load work narrowed the margin of the unchanged
+best-of-three 1.1x relative fast-load benchmark, because tuple input still
+pays a fixed per-item extraction cost. Before the fix, 60 alternating paired
+samples on its 8,431-line input measured text at 0.360 ms and tuple loading
+at 0.397 ms (medians): a median tuple/text ratio of 1.101, with 31 pairs
+above 1.1x. The assertion passed 66 of 70 runs. Exact `str` tuple items now
+take a type-pointer check and are collected into preallocated vectors. After
+the fix, 120 paired samples measured text at 0.369 ms and tuple loading at
+0.394 ms: a median ratio of 1.067, with one pair above 1.1x. The unchanged
+assertion passed 70 consecutive runs. Timings vary with system load.
+
 ---
 
 ## Python loading layer measurements

@@ -493,6 +493,24 @@ def test_native_fast_loader_splits_python_line_boundaries() -> None:
     assert actual.dump_simple() == expected.dump_simple()
 
 
+def test_native_fast_loader_tuple_subclasses_and_surrogates() -> None:
+    class Line(str):  # ruff: ignore[subclass-builtin] - subclass behavior is under test
+        """Force the general extraction path."""
+
+        __slots__ = ()
+
+    lines = ("interface a", Line(" description d"), "hostname r1")
+    expected = HConfig.from_lines(Platform.CISCO_IOS, list(lines)).dump_simple()
+    actual = HConfig(driver=get_hconfig_driver(Platform.CISCO_IOS))
+    actual._load_fast_native(lines, run_post_load=True)  # ruff: ignore[private-member-access] - test the native boundary
+    assert actual.dump_simple() == expected
+
+    rejected = HConfig(driver=get_hconfig_driver(Platform.CISCO_IOS))
+    with pytest.raises(UnicodeEncodeError):
+        rejected._load_fast_native(("hostname \ud800",), run_post_load=True)  # ruff: ignore[private-member-access] - test the native boundary
+    assert not rejected.dump_simple()
+
+
 def test_from_lines_subclass_iteration_and_splitlines() -> None:
     class CustomText(str):  # ruff: ignore[subclass-builtin] - subclass behavior is under test
         """Customize string splitting."""
