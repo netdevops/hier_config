@@ -120,8 +120,8 @@ impl PyHConfigBase {
 
         let mut tree = self.write_tree()?;
         for (nid, instances) in converted {
-            if let Some(node) = tree.arena.get_mut(nid) {
-                *node.instances_mut() = instances;
+            if let Some(slot) = tree.instances_mut(nid) {
+                *slot = instances;
             }
         }
         Ok(())
@@ -130,7 +130,6 @@ impl PyHConfigBase {
     pub fn text(&self) -> PyResult<String> {
         let tree = self.read_tree()?;
         Ok(tree
-            .arena
             .get(self.node_id)
             .map_or_else(String::new, |n| n.text.to_string()))
     }
@@ -173,7 +172,6 @@ impl PyHConfigBase {
     pub fn is_leaf(&self) -> PyResult<bool> {
         let tree = self.read_tree()?;
         Ok(tree
-            .arena
             .get(self.node_id)
             .is_some_and(hier_config_core::Node::is_leaf))
     }
@@ -184,7 +182,6 @@ impl PyHConfigBase {
     pub fn is_branch(&self) -> PyResult<bool> {
         let tree = self.read_tree()?;
         Ok(tree
-            .arena
             .get(self.node_id)
             .is_some_and(hier_config_core::Node::is_branch))
     }
@@ -238,12 +235,12 @@ impl PyHConfigBase {
         let tag_refs: Vec<&str> = tags.iter().map(String::as_str).collect();
         let mut tree = self.write_tree()?;
         if let Ok(single_tag) = tag.extract::<String>() {
-            let leaves = if tree.arena[self.node_id].is_leaf() && self.node_id != tree.root {
+            let leaves = if tree[self.node_id].is_leaf() && self.node_id != tree.root {
                 vec![self.node_id]
             } else {
                 tree.all_children(self.node_id)
                     .into_iter()
-                    .filter(|&id| tree.arena[id].is_leaf())
+                    .filter(|&id| tree[id].is_leaf())
                     .collect()
             };
             for id in leaves {
@@ -436,7 +433,7 @@ impl PyHConfigBase {
         {
             let mut tree = self.write_tree()?;
             ensure_live(&tree, child_node_id)?;
-            if tree.arena[child_node_id].parent != Some(self.node_id) {
+            if tree[child_node_id].parent != Some(self.node_id) {
                 return Err(pyo3::exceptions::PyValueError::new_err(
                     "node is not a direct child",
                 ));
@@ -454,9 +451,7 @@ impl PyHConfigBase {
     ) -> PyResult<()> {
         let child_to_delete = {
             let tree = self.read_tree()?;
-            tree.arena
-                .get(self.node_id)
-                .and_then(|n| n.children.get(text))
+            tree.get(self.node_id).and_then(|n| n.children.get(text))
         };
         if let Some(child_id) = child_to_delete {
             let mut tree = self.write_tree()?;
@@ -576,7 +571,6 @@ impl PyHConfigBase {
         let child_ids = {
             let my_tree = self.read_tree()?;
             my_tree
-                .arena
                 .get(self.node_id)
                 .map(|n| n.children.as_slice().to_vec())
                 .unwrap_or_default()
@@ -830,7 +824,6 @@ impl PyHConfigBase {
     ) -> PyResult<bool> {
         let tree = self.read_tree()?;
         Ok(tree
-            .arena
             .get(self.node_id)
             .is_some_and(|n| n.children.contains(text)))
     }
@@ -840,7 +833,6 @@ impl PyHConfigBase {
     fn __iter__(&self) -> PyResult<crate::children::PyHConfigChildrenIter> {
         let tree = self.read_tree()?;
         let child_ids = tree
-            .arena
             .get(self.node_id)
             .map_or_else(Vec::new, |n| n.children.as_slice().to_vec());
         Ok(crate::children::PyHConfigChildrenIter {

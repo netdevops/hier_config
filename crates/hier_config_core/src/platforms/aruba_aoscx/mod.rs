@@ -36,12 +36,12 @@ pub fn run_post_load(tree: &mut Tree) {
 }
 
 fn split_interface_vlan_trunk_allowed(tree: &mut Tree) {
-    let root_children = tree.arena[tree.root].children.as_slice().to_vec();
+    let root_children = tree[tree.root].children.as_slice().to_vec();
     for iface_id in root_children {
-        if tree.arena[iface_id].text.starts_with("interface ") {
-            let entries = tree.arena[iface_id].children.as_slice().to_vec();
+        if tree[iface_id].text.starts_with("interface ") {
+            let entries = tree[iface_id].children.as_slice().to_vec();
             for entry_id in entries {
-                let text = Arc::<str>::clone(&tree.arena[entry_id].text);
+                let text = Arc::<str>::clone(&tree[entry_id].text);
                 if text.starts_with("vlan trunk allowed ") {
                     let words: Vec<&str> = text.split_whitespace().collect();
                     if words.len() == 4 {

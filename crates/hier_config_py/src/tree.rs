@@ -28,7 +28,7 @@ impl<T> PyRwLockExt<T> for RwLock<T> {
 }
 
 pub(crate) fn ensure_live(tree: &Tree, node_id: NodeId) -> PyResult<()> {
-    if tree.arena.contains(node_id) {
+    if tree.get(node_id).is_some() {
         Ok(())
     } else {
         Err(pyo3::exceptions::PyValueError::new_err(

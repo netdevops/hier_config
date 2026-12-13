@@ -83,12 +83,12 @@ impl<'a> RemediationContext<'a> {
         target_node: NodeId,
         delta_node: NodeId,
     ) -> Result<(), TreeError> {
-        let target_children: Vec<NodeId> = self.target.arena[target_node].children.iter().collect();
+        let target_children: Vec<NodeId> = self.target[target_node].children.iter().collect();
 
-        for self_child_id in self.source.arena[source_node].children.iter() {
-            let self_text = &self.source.arena[self_child_id].text;
+        for self_child_id in self.source[source_node].children.iter() {
+            let self_text = &self.source[self_child_id].text;
 
-            if self.target.arena[target_node].children.contains(self_text) {
+            if self.target[target_node].children.contains(self_text) {
                 continue;
             }
 
@@ -106,9 +106,10 @@ impl<'a> RemediationContext<'a> {
             let negated_id = self.delta.add_child(delta_node, &self_text, true, false)?;
             self.delta.set_text(negated_id, &negated_text);
 
-            let child_count = self.source.arena[self_child_id].children.len();
+            let child_count = self.source[self_child_id].children.len();
             if child_count > 0 {
-                self.delta.arena[negated_id]
+                self.delta
+                    .node_mut(negated_id)
                     .comments_mut()
                     .insert(format!("removes {} lines", child_count + 1));
             }
@@ -123,10 +124,10 @@ impl<'a> RemediationContext<'a> {
         target_node: NodeId,
         delta_node: NodeId,
     ) -> Result<(), TreeError> {
-        for target_child_id in self.target.arena[target_node].children.iter() {
-            let target_text = &self.target.arena[target_child_id].text;
+        for target_child_id in self.target[target_node].children.iter() {
+            let target_text = &self.target[target_child_id].text;
 
-            if let Some(self_child_id) = self.source.arena[source_node].children.get(target_text) {
+            if let Some(self_child_id) = self.source[source_node].children.get(target_text) {
                 if self.source.use_sectional_overwrite(self_child_id) {
                     self.overwrite_with(self_child_id, target_child_id, delta_node, true)?;
                     continue;
@@ -149,24 +150,25 @@ impl<'a> RemediationContext<'a> {
                     .add_child(delta_node, target_text, false, false)?;
                 self.compute_node(self_child_id, target_child_id, subtree_id)?;
 
-                if self.delta.arena[subtree_id].children.is_empty() {
+                if self.delta[subtree_id].children.is_empty() {
                     self.delta.delete_child(subtree_id);
                 }
             } else {
                 // Target child is absent from source
-                if self.delta.arena[delta_node].children.contains(target_text) {
+                if self.delta[delta_node].children.contains(target_text) {
                     continue;
                 }
 
                 let new_item_id =
                     self.delta
                         .add_deep_copy_of(delta_node, self.target, target_child_id, false)?;
-                self.delta.arena[new_item_id].new_in_config = true;
+                self.delta.set_new_in_config(new_item_id, true);
                 for desc_id in self.delta.all_children(new_item_id) {
-                    self.delta.arena[desc_id].new_in_config = true;
+                    self.delta.set_new_in_config(desc_id, true);
                 }
-                if !self.delta.arena[new_item_id].children.is_empty() {
-                    self.delta.arena[new_item_id]
+                if !self.delta[new_item_id].children.is_empty() {
+                    self.delta
+                        .node_mut(new_item_id)
                         .comments_mut()
                         .insert("new section".to_string());
                 }
@@ -189,34 +191,35 @@ impl<'a> RemediationContext<'a> {
         negate: bool,
     ) -> Result<(), TreeError> {
         if !children_equal(self.source, source_child_id, self.target, target_child_id) {
-            let self_text = &self.source.arena[source_child_id].text;
+            let self_text = &self.source[source_child_id].text;
             // An empty source section carries nothing to drop, so skip the
             // negation and only re-create it. Negating here would emit a
             // spurious `no <section>` for a section that holds no lines.
-            let negate = negate && !self.source.arena[source_child_id].children.is_empty();
+            let negate = negate && !self.source[source_child_id].children.is_empty();
 
             if negate {
                 let new_neg_text = self.source.try_compute_negation(source_child_id)?;
-                let neg_id = if let Some(existing_id) =
-                    self.delta.arena[delta_node].children.get(self_text)
-                {
-                    self.delta.set_text(existing_id, &new_neg_text);
-                    existing_id
-                } else {
-                    self.delta
-                        .add_child(delta_node, &new_neg_text, false, false)?
-                };
-                self.delta.arena[neg_id]
+                let neg_id =
+                    if let Some(existing_id) = self.delta[delta_node].children.get(self_text) {
+                        self.delta.set_text(existing_id, &new_neg_text);
+                        existing_id
+                    } else {
+                        self.delta
+                            .add_child(delta_node, &new_neg_text, false, false)?
+                    };
+                self.delta
+                    .node_mut(neg_id)
                     .comments_mut()
                     .insert("dropping section".to_string());
-            } else if let Some(existing_id) = self.delta.arena[delta_node].children.get(self_text) {
+            } else if let Some(existing_id) = self.delta[delta_node].children.get(self_text) {
                 self.delta.delete_child(existing_id);
             }
 
             let new_item_id =
                 self.delta
                     .add_deep_copy_of(delta_node, self.target, target_child_id, false)?;
-            self.delta.arena[new_item_id]
+            self.delta
+                .node_mut(new_item_id)
                 .comments_mut()
                 .insert("re-create section".to_string());
         }
@@ -257,8 +260,8 @@ pub fn children_equal(tree_a: &Tree, a: NodeId, tree_b: &Tree, b: NodeId) -> boo
     }
 
     for (child_a, child_b) in sorted_a.into_iter().zip(sorted_b) {
-        let node_a = &tree_a.arena[child_a];
-        let node_b = &tree_b.arena[child_b];
+        let node_a = &tree_a[child_a];
+        let node_b = &tree_b[child_b];
 
         if node_a.text != node_b.text || node_a.tags() != node_b.tags() {
             return false;
@@ -338,13 +341,13 @@ fn future_pre(
     let mut negated_or_recursed = HashSet::default();
     let mut config_children_ignore = HashSet::default();
 
-    for self_child_id in source.arena[source_node].children.iter() {
-        let self_text = &source.arena[self_child_id].text;
+    for self_child_id in source[source_node].children.iter() {
+        let self_text = &source[self_child_id].text;
         if let Some(negation_text) = source.negate_with(self_child_id)
-            && let Some(config_child_id) = config.arena[config_node].children.get(&negation_text)
+            && let Some(config_child_id) = config[config_node].children.get(&negation_text)
         {
             negated_or_recursed.insert(Arc::clone(self_text));
-            config_children_ignore.insert(Arc::clone(&config.arena[config_child_id].text));
+            config_children_ignore.insert(Arc::clone(&config[config_child_id].text));
         }
     }
 
@@ -395,10 +398,10 @@ impl<'a> FutureContext<'a> {
         let (mut negated_or_recursed, config_children_ignore) =
             future_pre(self.source, source_node, self.config, config_node);
 
-        let source_children: Vec<NodeId> = self.source.arena[source_node].children.iter().collect();
+        let source_children: Vec<NodeId> = self.source[source_node].children.iter().collect();
 
-        for config_child_id in self.config.arena[config_node].children.iter() {
-            let config_text = &self.config.arena[config_child_id].text;
+        for config_child_id in self.config[config_node].children.iter() {
+            let config_text = &self.config[config_child_id].text;
 
             if config_children_ignore.contains(&**config_text) {
                 continue;
@@ -418,11 +421,7 @@ impl<'a> FutureContext<'a> {
                     config_child_id,
                     false,
                 )?;
-            } else if is_negation
-                && self.source.arena[source_node]
-                    .children
-                    .contains(text_without_neg)
-            {
+            } else if is_negation && self.source[source_node].children.contains(text_without_neg) {
                 negated_or_recursed.insert(Arc::from(text_without_neg));
             } else if let Some(self_child_id) =
                 self.config
@@ -437,7 +436,7 @@ impl<'a> FutureContext<'a> {
                 if is_negation {
                     self.report.idempotency_replacements.push(added);
                 }
-                negated_or_recursed.insert(Arc::clone(&self.source.arena[self_child_id].text));
+                negated_or_recursed.insert(Arc::clone(&self.source[self_child_id].text));
             } else if is_negation
                 && Self::match_prefix_negations(
                     self.source,
@@ -447,9 +446,7 @@ impl<'a> FutureContext<'a> {
                 )
             {
                 // Prefix negations inserted by helper
-            } else if let Some(self_child_id) =
-                self.source.arena[source_node].children.get(config_text)
-            {
+            } else if let Some(self_child_id) = self.source[source_node].children.get(config_text) {
                 let future_child = self.future_config.add_shallow_copy_of(
                     future_node_id,
                     self.source,
@@ -466,10 +463,11 @@ impl<'a> FutureContext<'a> {
                     false,
                 )?;
                 self.report.unresolved_negations.push(added);
-            } else if let Some(self_child_id) = self.source.arena[source_node].children.get(
-                &format!("{}{}", self.source.driver.negation_prefix, config_text),
-            ) {
-                negated_or_recursed.insert(Arc::clone(&self.source.arena[self_child_id].text));
+            } else if let Some(self_child_id) = self.source[source_node].children.get(&format!(
+                "{}{}",
+                self.source.driver.negation_prefix, config_text
+            )) {
+                negated_or_recursed.insert(Arc::clone(&self.source[self_child_id].text));
             } else {
                 self.future_config.add_deep_copy_of(
                     future_node_id,
@@ -480,8 +478,8 @@ impl<'a> FutureContext<'a> {
             }
         }
 
-        for self_child_id in self.source.arena[source_node].children.iter() {
-            let self_text = &self.source.arena[self_child_id].text;
+        for self_child_id in self.source[source_node].children.iter() {
+            let self_text = &self.source[self_child_id].text;
             if negated_or_recursed.contains(&**self_text) {
                 continue;
             }
@@ -498,17 +496,14 @@ impl<'a> FutureContext<'a> {
 
     /// Recursively prunes emptied branches where children in source were negated.
     pub fn prune_emptied_branches(&mut self, source_node: NodeId, future_node_id: NodeId) {
-        let children: Vec<NodeId> = self.future_config.arena[future_node_id]
-            .children
-            .iter()
-            .collect();
+        let children: Vec<NodeId> = self.future_config[future_node_id].children.iter().collect();
 
         for child_id in children {
-            let child_text = &self.future_config.arena[child_id].text;
-            if let Some(src_child_id) = self.source.arena[source_node].children.get(child_text) {
+            let child_text = &self.future_config[child_id].text;
+            if let Some(src_child_id) = self.source[source_node].children.get(child_text) {
                 self.prune_emptied_branches(src_child_id, child_id);
-                if self.future_config.arena[child_id].children.is_empty()
-                    && !self.source.arena[src_child_id].children.is_empty()
+                if self.future_config[child_id].children.is_empty()
+                    && !self.source[src_child_id].children.is_empty()
                 {
                     self.future_config.delete_child(child_id);
                 }
@@ -523,9 +518,9 @@ impl<'a> FutureContext<'a> {
         negated_or_recursed: &mut HashSet<Arc<str>>,
     ) -> bool {
         let mut matched = false;
-        for id in source.arena[source_node].children.iter() {
-            if source.arena[id].text.starts_with(prefix) {
-                negated_or_recursed.insert(Arc::clone(&source.arena[id].text));
+        for id in source[source_node].children.iter() {
+            if source[id].text.starts_with(prefix) {
+                negated_or_recursed.insert(Arc::clone(&source[id].text));
                 matched = true;
             }
         }
@@ -583,8 +578,8 @@ impl DiffTrees<'_> {
     ) -> Result<(), TreeError> {
         let acl_prefixes = ["ip access-list ", "ipv4 access-list ", "ipv6 access-list "];
 
-        for self_child_id in self.source.arena[source_node].children.iter() {
-            let self_text = &self.source.arena[self_child_id].text;
+        for self_child_id in self.source[source_node].children.iter() {
+            let self_text = &self.source[self_child_id].text;
 
             if self_text.starts_with(&self.source.driver.negation_prefix)
                 || self_text.starts_with("default ")
@@ -596,7 +591,7 @@ impl DiffTrees<'_> {
                 let stripped = strip_acl_sequence_number(self_text);
                 target_acl_children.and_then(|map| map.get(&stripped).copied())
             } else {
-                self.target.arena[target_node].children.get(self_text)
+                self.target[target_node].children.get(self_text)
             };
 
             if let Some(target_child_id) = target_child {
@@ -607,8 +602,8 @@ impl DiffTrees<'_> {
                     .any(|prefix| self_text.starts_with(prefix))
                 {
                     let mut acl_map = HashMap::default();
-                    for c_id in self.target.arena[target_child_id].children.iter() {
-                        let stripped = strip_acl_sequence_number(&self.target.arena[c_id].text);
+                    for c_id in self.target[target_child_id].children.iter() {
+                        let stripped = strip_acl_sequence_number(&self.target[c_id].text);
                         acl_map.insert(stripped, c_id);
                     }
 
@@ -623,7 +618,7 @@ impl DiffTrees<'_> {
                     self.compute_node(self_child_id, target_child_id, delta_child, None, false)?;
                 }
 
-                if self.delta.arena[delta_child].children.is_empty() {
+                if self.delta[delta_child].children.is_empty() {
                     self.delta.delete_child(delta_child);
                 }
             } else {
@@ -650,9 +645,9 @@ fn unified_diff_node(
     let mut lines = Vec::new();
 
     // Elements in source
-    for self_child in source.arena[source_node].children.iter() {
-        let self_text = &source.arena[self_child].text;
-        if let Some(target_child) = target.arena[target_node].children.get(self_text) {
+    for self_child in source[source_node].children.iter() {
+        let self_text = &source[self_child].text;
+        if let Some(target_child) = target[target_node].children.get(self_text) {
             let child_diff = unified_diff_node(source, self_child, target, target_child);
             if !child_diff.is_empty() {
                 lines.push(format!("{}{}", source.indentation(self_child), self_text));
@@ -664,16 +659,16 @@ fn unified_diff_node(
                 lines.push(format!(
                     "{}- {}",
                     source.indentation(desc_id),
-                    source.arena[desc_id].text
+                    source[desc_id].text
                 ));
             }
         }
     }
 
     // Elements in target missing from source
-    for target_child in target.arena[target_node].children.iter() {
-        let target_text = &target.arena[target_child].text;
-        if !source.arena[source_node].children.contains(target_text) {
+    for target_child in target[target_node].children.iter() {
+        let target_text = &target[target_child].text;
+        if !source[source_node].children.contains(target_text) {
             lines.push(format!(
                 "{}+ {}",
                 target.indentation(target_child),
@@ -683,7 +678,7 @@ fn unified_diff_node(
                 lines.push(format!(
                     "{}+ {}",
                     target.indentation(desc_id),
-                    target.arena[desc_id].text
+                    target[desc_id].text
                 ));
             }
         }

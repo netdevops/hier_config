@@ -36,16 +36,16 @@ pub fn fixup_xr_comments(tree: &mut Tree) {
         .collect::<Vec<_>>();
 
     for parent_id in all_parents {
-        if !tree.arena.contains(parent_id) {
+        if tree.get(parent_id).is_none() {
             continue;
         }
-        let siblings = tree.arena[parent_id].children.as_slice().to_vec();
+        let siblings = tree[parent_id].children.as_slice().to_vec();
         let mut comment_buffer = Vec::new();
         for sibling_id in siblings {
-            if !tree.arena.contains(sibling_id) {
+            if tree.get(sibling_id).is_none() {
                 continue;
             }
-            let text = &tree.arena[sibling_id].text;
+            let text = &tree[sibling_id].text;
             if text.starts_with('!') {
                 // Strip a single leading '!' only: the real-world `!! IOS XR
                 // Configuration 7.x` header must keep its second bang, matching v3.
@@ -56,7 +56,7 @@ pub fn fixup_xr_comments(tree: &mut Tree) {
                 tree.delete_child(sibling_id);
             } else if !comment_buffer.is_empty() {
                 for comment in &comment_buffer {
-                    tree.arena[sibling_id]
+                    tree.node_mut(sibling_id)
                         .comments_mut()
                         .insert(comment.clone());
                 }

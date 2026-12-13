@@ -17,10 +17,10 @@ fn test_rm_ipv6_acl_sequence_numbers() {
         tree.get_child_by_text(acl_id, "deny ipv6 any any")
             .is_some()
     );
-    let children_texts: Vec<&str> = tree.arena[acl_id]
+    let children_texts: Vec<&str> = tree[acl_id]
         .children
         .iter()
-        .map(|id| tree.arena[id].text.as_ref())
+        .map(|id| tree[id].text.as_ref())
         .collect();
     assert!(!children_texts.iter().any(|t| t.starts_with("sequence")));
 }
@@ -41,10 +41,10 @@ fn test_remove_ipv4_acl_remarks() {
         tree.get_child_by_text(acl_id, "20 deny ip any any")
             .is_some()
     );
-    let children_texts: Vec<&str> = tree.arena[acl_id]
+    let children_texts: Vec<&str> = tree[acl_id]
         .children
         .iter()
-        .map(|id| tree.arena[id].text.as_ref())
+        .map(|id| tree[id].text.as_ref())
         .collect();
     assert!(!children_texts.iter().any(|t| t.starts_with("remark")));
 }
@@ -86,10 +86,10 @@ fn test_vlan_id_range_split_on_load() {
     let config_text = "vlan 10-12\n";
     let tree = Tree::from_str(Platform::CiscoIos, config_text).unwrap();
 
-    let children: Vec<&str> = tree.arena[tree.root]
+    let children: Vec<&str> = tree[tree.root]
         .children
         .iter()
-        .map(|id| tree.arena[id].text.as_ref())
+        .map(|id| tree[id].text.as_ref())
         .collect();
     assert_eq!(children, vec!["vlan 10", "vlan 11", "vlan 12"]);
 }
@@ -142,10 +142,10 @@ fn test_cisco_ios_trunk_allowed_vlan_not_split() {
     let intf_id = tree
         .get_child_by_text(tree.root, "interface GigabitEthernet0/1")
         .expect("interface not found");
-    let children: Vec<&str> = tree.arena[intf_id]
+    let children: Vec<&str> = tree[intf_id]
         .children
         .iter()
-        .map(|id| tree.arena[id].text.as_ref())
+        .map(|id| tree[id].text.as_ref())
         .collect();
     assert_eq!(children, vec!["switchport trunk allowed vlan 150-166"]);
 }

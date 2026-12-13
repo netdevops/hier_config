@@ -71,15 +71,15 @@ fn gnmi_into(
     context: &Context,
     delete: &mut Vec<String>,
 ) -> Result<(), FormatError> {
-    for child_id in tree.arena[node_id].children.iter() {
-        let text = Arc::clone(&tree.arena[child_id].text);
+    for child_id in tree[node_id].children.iter() {
+        let text = Arc::clone(&tree[child_id].text);
         if let Some(positive) = text.strip_prefix(context.negation_prefix.as_str()) {
             // A negated child is resolved against the parent's running node.
             delete.push(delete_path(path, positive, running, &context.list_keys)?);
             continue;
         }
         let (key, payload) = split_text(&text);
-        if tree.arena[child_id].children.is_empty() {
+        if tree[child_id].children.is_empty() {
             let value = payload.map_or_else(|| Value::Object(Map::new()), leaf_value);
             store_member(update, key, value, false);
             continue;
