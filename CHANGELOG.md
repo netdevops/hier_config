@@ -11,11 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- A Criterion benchmark harness for core workflows: `cargo bench -p hier_config_core --bench workflows`. `criterion` and `mimalloc` are dev-dependencies only.
+- A Criterion benchmark harness for core workflows: `cargo bench -p hier_config_core --bench workflows`. `criterion` and `mimalloc` are dev-dependencies only. (#319)
 
 ### Changed
 
-- Faster parsing, remediation, `future()`, rollback and diffs. The 4.0 Python API is unchanged. Speedups over 4.0.0 are 1.1-2.0x, measured in `docs/dev/benchmarks.md`. Tree storage is now private to the core crate. Child lookup uses a `foldhash`-indexed map, and the arena reserves capacity before bulk inserts.
+- Faster parsing, remediation, `future()`, rollback and diffs. The 4.0 Python API is unchanged. Speedups over 4.0.0 are 1.1-2.0x, measured in `docs/dev/benchmarks.md`. Tree storage is now private to the core crate. Child lookup uses a linear-to-hashed index with cached `SipHash` hashes, and the arena reserves capacity before bulk inserts. (#319)
 
 ### Fixed
 
