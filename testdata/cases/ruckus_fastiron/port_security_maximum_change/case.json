@@ -1,0 +1,5 @@
+{
+  "platform": "RUCKUS_FASTIRON",
+  "description": "The port security maximum is replaced in place on FastIron 10.x as on 08.0.30",
+  "assert_rollback": true
+}

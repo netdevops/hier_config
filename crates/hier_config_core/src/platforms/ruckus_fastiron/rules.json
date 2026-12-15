@@ -37,7 +37,28 @@
       {
         "match_rules": [
           {
+            "startswith": "cli timeout "
+          }
+        ]
+      },
+      {
+        "match_rules": [
+          {
             "startswith": "telnet timeout "
+          }
+        ]
+      },
+      {
+        "match_rules": [
+          {
+            "re_search": "^username (\\S+) "
+          }
+        ]
+      },
+      {
+        "match_rules": [
+          {
+            "re_search": "^radius-server host (\\S+) "
           }
         ]
       },

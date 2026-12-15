@@ -11,7 +11,10 @@ from hier_config.platforms.driver_base import (
     HConfigDriverRules,
     load_platform_rules,
 )
-from hier_config.platforms.ruckus_fastiron.functions import fastiron_expand_ports
+from hier_config.platforms.ruckus_fastiron.functions import (
+    fastiron_expand_ports,
+    fastiron_expand_vlans,
+)
 
 if TYPE_CHECKING:
     from hier_config.root import HConfig
@@ -19,6 +22,7 @@ if TYPE_CHECKING:
 logger = getLogger(__name__)
 
 _MEMBERSHIP_KEYWORDS = ("tagged", "untagged")
+_VLAN_LIST_COMMANDS = ("ip dhcp snooping vlan ", "ip arp inspection vlan ")
 
 
 def _remove_stack_config(config: HConfig) -> None:
@@ -128,13 +132,42 @@ def _expand_lag_port_membership(config: HConfig) -> None:
             membership.delete()
 
 
+def _expand_vlan_lists(config: HConfig) -> None:
+    """Split DHCP snooping and ARP inspection VLAN lists into one line per VLAN.
+
+    FastIron 10.x merges the VLANs into ids and ranges::
+
+        ip dhcp snooping vlan 10 20 100 to 102
+
+    Diffing that as one string means changing a single VLAN negates the whole
+    line, which disables the feature on every other VLAN in it. One line per
+    VLAN lets the diff emit exactly the VLANs that changed, and the switch
+    accepts that form as input, `no` included. FastIron 08.0.30 already
+    renders one line per VLAN, so its configs pass through unchanged.
+
+    A list that does not parse cleanly is left untouched.
+    """
+    for command in _VLAN_LIST_COMMANDS:
+        for line in tuple(config.get_children(startswith=command)):
+            words = line.text.removeprefix(command).split()
+            try:
+                vlans = fastiron_expand_vlans(words)
+            except ValueError:
+                logger.debug("leaving unparsable VLAN list %r", line.text)
+                continue
+            if len(words) == 1:
+                continue
+            for vlan in vlans:
+                config.add_child(f"{command}{vlan}", return_if_present=True)
+            line.delete()
+
+
 class HConfigDriverRuckusFastIron(HConfigDriverBase):
     """Driver for Ruckus/Brocade FastIron switches (ICX series).
 
     Developed and verified against FastIron 08.0.30 on ICX 6450 (``S`` switch
-    image) and ICX 6650 (``R`` router image).  FastIron 08.0.95 and the 09.x/10.x
-    releases moved several command families closer to Cisco IOS syntax and are
-    not covered.
+    image) and ICX 6650 (``R`` router image), and against FastIron 10.0.20 on
+    ICX 8200. The releases in between are not verified.
 
     Behaviour specific to this platform:
 
@@ -145,11 +178,15 @@ class HConfigDriverRuckusFastIron(HConfigDriverBase):
     * A VLAN header carries its name inline and doubles as the rename command,
       so it is normalised to ``vlan <id>`` with the name as a child. A LAG
       header is negated down to its name; a LAG cannot be renamed in place.
+    * FastIron 10.x merges the VLANs of ``ip dhcp snooping vlan`` and
+      ``ip arp inspection vlan`` into id lists, which are expanded at load time
+      to one line per VLAN.
     * ``ip address`` is additive on an interface -- a second address in another
       subnet is added rather than replacing the first -- so addresses are
       diffed one line at a time and are not treated as idempotent.
-    * IPv4 ACLs have no sequence numbers on this release, so an ACL whose body
-      changed is negated and re-created rather than appended to.
+    * IPv4 ACLs have no sequence numbers on 08.0.30, so an ACL whose body
+      changed is negated and re-created rather than appended to. FastIron 10.x
+      numbers the entries and accepts the same rebuild.
     * A VLAN membership line naming one member of a deployed LAG moves the
       whole LAG, and the device renders the result as the full range. Diffs
       stay consistent, but a single remediation line can move several ports.
@@ -160,6 +197,8 @@ class HConfigDriverRuckusFastIron(HConfigDriverBase):
       disabled state a removed member is left in is not visible in the running
       config. Removing a member is valid only for a non-primary port and
       disables it. LAG changes should be tagged for manual handling.
+      FastIron 10.x has neither ``deploy`` nor ``primary-port``: a LAG deploys
+      when its first ports are added, and its members change one line at a time.
 
     Platform enum: ``Platform.RUCKUS_FASTIRON``.
     """
@@ -173,7 +212,7 @@ class HConfigDriverRuckusFastIron(HConfigDriverBase):
         The rules come from the JSON the Rust core embeds, so Python and
         Rust cannot drift apart. The callbacks stay here because the core
         does not own them; `hier_config.constructors` runs them after the
-        parse. The rules target FastIron 08.0.30.
+        parse. The rules target FastIron 08.0.30 and 10.0.20.
 
         Each ordering weight encodes a dependency the device enforces:
 
@@ -217,6 +256,12 @@ class HConfigDriverRuckusFastIron(HConfigDriverBase):
           `vlan 20 by port` child, and `no vlan 20 by port` is a global command
           that deletes the VLAN and every port in it.
         * A LAG member description is keyed by the member port.
+        * A `username` line is keyed by the user and a `radius-server host` line
+          by the server: entering it again replaces it in place. An
+          `snmp-server user` or an NTP `server` is not: the switch refuses a
+          second line, so those are negated before they are added.
+        * The idle timeout is stored as `console timeout` on 08.0.30 and as
+          `cli timeout` on 10.x, so each has its own idempotent rule.
         * An IPv4 ACL has no sequence numbers on 08.0.30 and accepts appends
           only, so a changed body is rebuilt to keep the entry order.
         """
@@ -227,5 +272,6 @@ class HConfigDriverRuckusFastIron(HConfigDriverBase):
                 _normalize_vlan_headers,
                 _expand_vlan_port_memberships,
                 _expand_lag_port_membership,
+                _expand_vlan_lists,
             ],
         )

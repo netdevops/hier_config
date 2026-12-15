@@ -1,8 +1,9 @@
-"""Helpers for parsing Ruckus/Brocade FastIron interface specifications."""
+"""Helpers for parsing Ruckus/Brocade FastIron port and VLAN specifications."""
 
 from __future__ import annotations
 
 PORT_KEYWORDS = frozenset({"ethe", "ethernet"})
+MAX_VLAN_ID = 4095
 
 
 def _expand_port_pair(start: str, stop: str) -> tuple[str, ...]:
@@ -76,3 +77,42 @@ def fastiron_expand_ports(words: tuple[str, ...] | list[str]) -> tuple[str, ...]
         message = "empty port specification"
         raise ValueError(message)
     return tuple(dict.fromkeys(ports))
+
+
+def _parse_vlan_id(word: str) -> int:
+    """Return a VLAN id, or raise ``ValueError`` if the word is not one."""
+    if not (word.isdecimal() and 1 <= int(word) <= MAX_VLAN_ID):
+        message = f"invalid VLAN id {word!r}"
+        raise ValueError(message)
+    return int(word)
+
+
+def fastiron_expand_vlans(words: tuple[str, ...] | list[str]) -> tuple[int, ...]:
+    """Expand a FastIron VLAN list into individual VLAN ids.
+
+    ``10 20 100 to 102`` becomes ``(10, 20, 100, 101, 102)``.
+
+    Raises ``ValueError`` on anything that does not parse cleanly so callers can
+    leave the original line alone rather than silently dropping VLANs.
+    """
+    vlans: list[int] = []
+    index = 0
+    while index < len(words):
+        first = last = _parse_vlan_id(words[index])
+        index += 1
+        if index < len(words) and words[index] == "to":
+            index += 1
+            if index >= len(words):
+                message = "VLAN range ended after 'to'"
+                raise ValueError(message)
+            last = _parse_vlan_id(words[index])
+            index += 1
+        if last < first:
+            message = f"reversed VLAN range {first} to {last}"
+            raise ValueError(message)
+        vlans.extend(range(first, last + 1))
+
+    if not vlans:
+        message = "empty VLAN list"
+        raise ValueError(message)
+    return tuple(dict.fromkeys(vlans))

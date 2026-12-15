@@ -1,0 +1,5 @@
+{
+  "platform": "RUCKUS_FASTIRON",
+  "description": "Re-entering a username with a new password hash replaces it in place, and other users are untouched",
+  "assert_rollback": true
+}
