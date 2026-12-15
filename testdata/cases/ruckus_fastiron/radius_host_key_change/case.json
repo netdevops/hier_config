@@ -1,0 +1,5 @@
+{
+  "platform": "RUCKUS_FASTIRON",
+  "description": "A RADIUS server is keyed by its host, so a key change replaces the line and only a stale host is negated",
+  "assert_rollback": true
+}

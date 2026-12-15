@@ -1,0 +1,5 @@
+{
+  "platform": "RUCKUS_FASTIRON",
+  "description": "The switch refuses a second line for an NTP server, so a server change negates before it adds",
+  "assert_rollback": true
+}

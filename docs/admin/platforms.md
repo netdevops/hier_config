@@ -171,9 +171,8 @@ Nokia SR Linux uses `set` and `delete` command syntax, similar to VyOS and JunOS
 ### Ruckus/Brocade FastIron (ICX)
 
 > **Experimental:** developed against FastIron **08.0.30** on ICX 6450 (`S`
-> switch image) and ICX 6650 (`R` router image). FastIron 08.0.95 and the
-> 09.x/10.x releases moved several command families closer to Cisco IOS syntax
-> and are not covered by this driver.
+> switch image) and ICX 6650 (`R` router image), and against FastIron
+> **10.0.20** on ICX 8200. The releases in between are not verified.
 
 ```python
 from hier_config import HConfig, Platform
@@ -212,15 +211,32 @@ Platform-specific behaviour:
     so the name child is matched idempotently on `vlan <id>` rather than on the
     named form. Both forms are global commands, and negating either one deletes
     the VLAN along with every port in it.
+
+    On 10.0.20, `vlan 20 by port` is accepted on a named VLAN but leaves the
+    name in place, so a remediation that only removes a name does not converge
+    there. Renaming works.
 - **A LAG section is negated down to its name** (`no lag "CORE_UPLINK"`), and a
   LAG cannot be renamed in place -- a name change is a delete and re-create.
+- **DHCP snooping and ARP inspection VLAN lists are expanded per VLAN at load
+  time.** FastIron 10.x merges them (`ip dhcp snooping vlan 10 20 100 to 102`),
+  so diffing the line as a single string would disable the feature on every VLAN
+  in it to change one. The driver rewrites it to one `ip dhcp snooping vlan 10`
+  per VLAN, which the CLI accepts, `no` included. FastIron 08.0.30 already
+  renders one line per VLAN.
+- **`username`, `radius-server host` and `cli timeout` are idempotent**, keyed by
+  the user and by the server. Entering the line again with a new password or key
+  replaces it in place. `snmp-server user` and NTP `server` lines are not
+  idempotent: the switch refuses a second line for the same user or server, so
+  they are negated before they are added.
 - **`ip address` is additive, not idempotent.** A second address in another
   subnet is added to the interface rather than replacing the first, verified on
   an ICX 6650. Addresses are therefore diffed one line at a time, so removing
   one emits `no ip address ...` for exactly that address.
 - **IPv4 ACLs are rebuilt when their body changes**, because entries have no
-  sequence numbers on this release and can only be appended, so an entry that
-  belongs in the middle cannot be inserted in place.
+  sequence numbers on 08.0.30 and can only be appended, so an entry that
+  belongs in the middle cannot be inserted in place. FastIron 10.x numbers the
+  entries (`sequence 10 permit ...`) and accepts the same rebuild, also while
+  the ACL is bound.
 
     The rebuild is emitted as `no ip access-list ...` followed by the full new
     body. An interface binding (`ip access-group ...`) survives the gap and
@@ -284,6 +300,11 @@ Platform-specific behaviour:
 
     LAG member descriptions (`port-name ... ethernet ...`) are keyed on the
     member port and are safe to apply on a deployed LAG.
+
+    FastIron 10.x has neither `deploy` nor `primary-port`. A LAG deploys when
+    its first ports are added, and a member is added or removed with one line.
+    The switch moves the members' `port-name` and `disable` settings from their
+    interface sections into the LAG section.
 - **Ordering rules** reflect device-enforced dependencies: a port leaves its
   old untagged VLAN before joining a new one; `no vlan` is deferred because it
   also drops every membership in that VLAN; and a `mac filter-group` binding is

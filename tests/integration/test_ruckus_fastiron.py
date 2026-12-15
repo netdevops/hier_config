@@ -3,7 +3,10 @@ import re
 import pytest
 
 from hier_config import HConfig, Platform, WorkflowRemediation
-from hier_config.platforms.ruckus_fastiron.functions import fastiron_expand_ports
+from hier_config.platforms.ruckus_fastiron.functions import (
+    fastiron_expand_ports,
+    fastiron_expand_vlans,
+)
 
 
 def _load(lines: tuple[str, ...]) -> HConfig:
@@ -791,3 +794,87 @@ def test_acl_and_mac_filter_ordering_compose() -> None:
         running_config,
         running_config.remediation(generated_config),
     )
+
+
+@pytest.mark.parametrize("command", ("ip dhcp snooping vlan", "ip arp inspection vlan"))
+def test_vlan_list_is_expanded_per_vlan(command: str) -> None:
+    """The switch merges the list, so its line must equal a line per VLAN."""
+    from_device = HConfig.from_text(
+        Platform.RUCKUS_FASTIRON,
+        f"{command} 10 20 100 to 102 \n",
+    )
+    from_template = _load(
+        tuple(f"{command} {vlan}" for vlan in (10, 20, 100, 101, 102))
+    )
+    assert from_device.to_lines() == from_template.to_lines()
+    assert not from_device.remediation(from_template).to_lines()
+
+
+@pytest.mark.parametrize("command", ("ip dhcp snooping vlan", "ip arp inspection vlan"))
+def test_vlan_list_change_only_touches_the_vlans_that_changed(command: str) -> None:
+    """Rewriting the merged line would disable the feature on every VLAN in it."""
+    running_config = _load((f"{command} 10 20 100 to 102",))
+    generated_config = _load((f"{command} 10 20 100 102 to 103",))
+    remediation = running_config.remediation(generated_config)
+    assert remediation.to_lines() == (f"no {command} 101", f"{command} 103")
+    _assert_rollback_restores(running_config, remediation)
+
+
+def test_vlan_list_overlapping_a_single_vlan_line_is_merged() -> None:
+    config = _load(("ip dhcp snooping vlan 10", "ip dhcp snooping vlan 10 to 11"))
+    assert config.to_lines() == (
+        "ip dhcp snooping vlan 10",
+        "ip dhcp snooping vlan 11",
+    )
+
+
+def test_unparsable_vlan_list_is_left_alone() -> None:
+    config = _load(("ip dhcp snooping vlan 10 to",))
+    assert config.to_lines() == ("ip dhcp snooping vlan 10 to",)
+
+
+def test_console_timeout_is_not_rewritten() -> None:
+    """08.0.30 stores `console timeout`; only 10.x stores `cli timeout`."""
+    running_config = _load(("console timeout 5",))
+    generated_config = _load(("console timeout 10",))
+    remediation = running_config.remediation(generated_config)
+    assert remediation.to_lines() == ("console timeout 10",)
+
+
+@pytest.mark.parametrize(
+    ("words", "expected_message"),
+    (
+        pytest.param(("10", "to"), "ended after 'to'", id="nothing-after-to"),
+        pytest.param(("to", "10"), "invalid VLAN id", id="nothing-before-to"),
+        pytest.param(("20", "to", "10"), "reversed VLAN range", id="runs-backwards"),
+        pytest.param(("10", "to", "x"), "invalid VLAN id", id="non-numeric-stop"),
+        pytest.param(("10", "all"), "invalid VLAN id", id="unknown-word"),
+        pytest.param(("0",), "invalid VLAN id", id="below-the-vlan-range"),
+        pytest.param(("1", "to", "4096"), "invalid VLAN id", id="above-the-vlan-range"),
+        pytest.param(("1\u00b2",), "invalid VLAN id", id="superscript"),
+        pytest.param((), "empty VLAN list", id="empty"),
+    ),
+)
+def test_malformed_vlan_lists_are_rejected(
+    words: tuple[str, ...],
+    expected_message: str,
+) -> None:
+    with pytest.raises(ValueError, match=re.escape(expected_message)):
+        fastiron_expand_vlans(words)
+
+
+@pytest.mark.parametrize(
+    ("words", "expected"),
+    (
+        (("10",), (10,)),
+        (("10", "20", "100", "to", "102"), (10, 20, 100, 101, 102)),
+        (("10", "to", "10"), (10,)),
+        (("10", "to", "11", "11", "to", "12"), (10, 11, 12)),
+        (("1", "4095"), (1, 4095)),
+    ),
+)
+def test_well_formed_vlan_lists_are_expanded(
+    words: tuple[str, ...],
+    expected: tuple[int, ...],
+) -> None:
+    assert fastiron_expand_vlans(words) == expected

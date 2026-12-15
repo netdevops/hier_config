@@ -1,0 +1,5 @@
+{
+  "platform": "RUCKUS_FASTIRON",
+  "description": "A user missing from the intended config is negated while another user changes in place",
+  "assert_rollback": true
+}

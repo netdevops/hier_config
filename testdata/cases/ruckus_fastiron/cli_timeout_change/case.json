@@ -1,0 +1,5 @@
+{
+  "platform": "RUCKUS_FASTIRON",
+  "description": "FastIron 10.x stores the idle timeout as cli timeout, and a new value replaces the old one",
+  "assert_rollback": true
+}
