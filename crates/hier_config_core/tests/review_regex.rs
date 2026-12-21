@@ -173,7 +173,7 @@ fn unified_replace_precedes_legacy_negate_with_in_tree() {
         replace: String::new(),
     }];
     let running = parse_fast(driver.clone(), &["shutdown"], false).unwrap();
-    let node = running.arena[running.root].children.as_slice()[0];
+    let node = running[running.root].children.as_slice()[0];
     assert_eq!(running.negate_with(node), Some("user override".into()));
     assert_eq!(running.compute_negation(node), "user override");
     let intended = Tree::new(driver);

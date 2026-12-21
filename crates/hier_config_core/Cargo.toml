@@ -18,4 +18,10 @@ serde_json.workspace = true
 quick-xml.workspace = true
 
 [dev-dependencies]
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 proptest = "1.5"
+mimalloc = "0.1.52"
+
+[[bench]]
+name = "workflows"
+harness = false

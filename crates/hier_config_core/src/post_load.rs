@@ -87,10 +87,10 @@ mod tests {
         let tree = Tree::from_str_with_callbacks(Platform::CiscoIos, config, [&custom_cb])
             .expect("parse error");
 
-        let child_texts: Vec<&str> = tree.arena[tree.root]
+        let child_texts: Vec<&str> = tree[tree.root]
             .children
             .iter()
-            .map(|id| tree.arena[id].text.as_ref())
+            .map(|id| tree[id].text.as_ref())
             .collect();
 
         // Stock callback split vlan 10,20 into vlan 10 and vlan 20

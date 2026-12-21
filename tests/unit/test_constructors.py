@@ -6,8 +6,10 @@ core, so their unit coverage lives in ``crates/hier_config_core/src/parser.rs``
 tests below still exercise those paths through the public loader.
 """
 
+from collections.abc import Iterator
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import cast
 
 import pytest
 
@@ -166,6 +168,29 @@ def test_get_hconfig_fast_load_with_string_conversion() -> None:
     hostname_child = result.get_child(startswith="hostname")
     assert hostname_child is not None
     assert len(result.children) > 0
+
+
+def test_native_fast_load_does_not_probe_iterable_length() -> None:
+    """The native iterable boundary consumes lines without calling __len__."""
+
+    class Lines:
+        """Track length probes on an otherwise ordinary iterable."""
+
+        def __init__(self) -> None:
+            self.length_calls = 0
+
+        def __iter__(self) -> Iterator[str]:
+            return iter(("hostname sw1",))
+
+        def __len__(self) -> int:
+            self.length_calls += 1
+            return 1
+
+    lines = Lines()
+    config = HConfig(get_hconfig_driver(Platform.GENERIC))
+    config._load_fast_native(lines, run_post_load=False)  # ruff: ignore[private-member-access] - test the native boundary
+    assert lines.length_calls == 0
+    assert config.dump_simple() == ("hostname sw1",)
 
 
 def test_load_from_string_lines_with_banner_start() -> None:
@@ -458,3 +483,74 @@ def test_dump_round_trip_is_idempotent_for_collapsed_vlan_list() -> None:
 
     again = HConfig.from_dump(Platform.CISCO_IOS, restored.dump())
     assert tuple(child.text for child in again.all_children()) == original
+
+
+def test_native_fast_loader_splits_python_line_boundaries() -> None:
+    text = "hostname a\rinterface b\u2028 description c\x0bntp server d\x85vlan e\r\n name f"
+    expected = HConfig.from_lines(Platform.CISCO_IOS, text.splitlines())
+    actual = HConfig(driver=get_hconfig_driver(Platform.CISCO_IOS))
+    actual._load_fast_native(text, run_post_load=True)  # ruff: ignore[private-member-access] - test the native boundary
+    assert actual.dump_simple() == expected.dump_simple()
+
+
+def test_from_lines_subclass_iteration_and_splitlines() -> None:
+    class CustomText(str):  # ruff: ignore[subclass-builtin] - subclass behavior is under test
+        """Customize string splitting."""
+
+        __slots__ = ()
+
+        def splitlines(self, keepends: bool = False) -> list[str]:  # ruff: ignore[boolean-type-hint-positional-argument, boolean-default-value-positional-argument] - match str.splitlines
+            ending = "\n" if keepends else ""
+            return [f"{self.partition(' ')[0]} overridden{ending}"]
+
+    class ReversedLines(list[str]):  # ruff: ignore[subclass-builtin] - subclass behavior is under test
+        """Reverse the list's iteration order."""
+
+        def __iter__(self) -> Iterator[str]:
+            return reversed(self)
+
+    class ReversedTuple(tuple[str, ...]):
+        """Reverse the tuple's iteration order."""
+
+        __slots__ = ()
+
+        def __iter__(self) -> Iterator[str]:
+            return reversed(self)
+
+    class CustomTextWithList(str):  # ruff: ignore[subclass-builtin] - subclass behavior is under test
+        """Return a list subclass from the splitter."""
+
+        __slots__ = ()
+
+        def splitlines(self, keepends: bool = False) -> list[str]:  # ruff: ignore[boolean-type-hint-positional-argument, boolean-default-value-positional-argument] - match str.splitlines
+            ending = "\n" if keepends else ""
+            return ReversedLines(
+                [f" description d{ending}", f"interface {self}{ending}"]
+            )
+
+    assert HConfig.from_lines(
+        Platform.CISCO_IOS, CustomText("hostname ignored")
+    ).to_lines() == ("hostname overridden",)
+    config = HConfig.from_lines(
+        Platform.CISCO_IOS, ReversedLines([" description d", "interface a"])
+    )
+    assert config.dump_simple() == ("interface a", "  description d")
+    config = HConfig.from_lines(Platform.CISCO_IOS, CustomTextWithList("a"))
+    assert config.dump_simple() == ("interface a", "  description d")
+    config = HConfig.from_lines(
+        Platform.CISCO_IOS, ReversedTuple((" description d", "interface a"))
+    )
+    assert config.dump_simple() == ("interface a", "  description d")
+
+
+def test_from_lines_iterables_and_invalid_items() -> None:
+    lines = ("interface a", " description é", "hostname r1")
+    expected = HConfig.from_lines(Platform.CISCO_IOS, list(lines)).dump_simple()
+    assert HConfig.from_lines(Platform.CISCO_IOS, lines).dump_simple() == expected
+    assert HConfig.from_lines(Platform.CISCO_IOS, iter(lines)).dump_simple() == expected
+    assert HConfig.from_lines(Platform.GENERIC, ("banner a\nb",)).dump_simple() == (
+        "banner a b",
+    )
+    for bad in (["hostname r1", 3], ("hostname r1", 3)):
+        with pytest.raises(TypeError):
+            HConfig.from_lines(Platform.CISCO_IOS, cast("list[str]", bad))

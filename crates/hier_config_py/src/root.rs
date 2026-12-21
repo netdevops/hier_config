@@ -7,6 +7,7 @@ use hier_config_core::models::{Dump, DumpLine};
 use hier_config_core::{Platform, Tree};
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedStr;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple, PyType};
 use pyo3::{PyTraverseError, PyVisit};
 
@@ -432,8 +433,9 @@ impl PyHConfig {
     /// Mirrors [`Self::_load_native`] but applies only `per_line_sub` rules, matching
     /// the semantics of `get_hconfig_fast_load`.
     ///
-    /// `lines` may be a single `str` — which is split on line boundaries in Rust,
-    /// avoiding any per-line marshalling — or any iterable of `str`.
+    /// `lines` may be a single `str` — which is split in Rust on the same
+    /// boundaries as `str.splitlines()`, avoiding any per-line marshalling — or any
+    /// iterable of `str`.
     ///
     /// # Errors
     ///
@@ -450,52 +452,54 @@ impl PyHConfig {
         let base: &PyHConfigBase = slf.as_ref();
         let shared = Arc::clone(&base.tree);
 
-        // The parse runs without the GIL, so the text has to be copied out of Python
-        // memory first.
-        let (buf, spans) = if let Ok(text) = lines.cast::<PyString>() {
-            // A single string only needs one copy; splitting happens Rust-side.
-            (text.to_str()?.to_owned(), None)
+        // Tuple items cannot change while the tuple is alive, even without the GIL.
+        if let Ok(tuple) = lines.cast::<PyTuple>() {
+            let mut borrowed = Vec::with_capacity(tuple.len());
+            for item in tuple.iter_borrowed() {
+                borrowed.push(item.extract::<&str>()?);
+            }
+            return py.detach(move || {
+                let mut tree = shared.tree.write_py()?;
+                hier_config_core::parser::load_fast(&mut tree, borrowed, run_post_load)
+                    .map_err(to_py_err)
+            });
+        }
+
+        // Mutable iterables need owning references while the GIL is released.
+        let (backed, split_text) = if let Ok(text) = lines.cast::<PyString>() {
+            (vec![PyBackedStr::try_from(text.clone())?], true)
         } else {
-            // For a sequence, pack every line into one contiguous buffer plus offsets
-            // rather than a Vec<String>: a large config is tens of thousands of lines,
-            // and one allocation beats one per line. Offsets rather than a joined
-            // string keep lines that themselves contain a newline intact.
-            let mut buf = String::new();
-            let mut spans: Vec<(usize, usize)> = Vec::new();
-            let mut push = |line: &Bound<'_, PyAny>| -> PyResult<()> {
-                let start = buf.len();
-                buf.push_str(line.cast::<PyString>()?.to_str()?);
-                spans.push((start, buf.len()));
+            let list = lines.cast::<PyList>();
+            let mut backed = Vec::with_capacity(list.as_ref().map_or(0, |list| list.len()));
+            let mut push = |line: Bound<'_, PyAny>| -> PyResult<()> {
+                backed.push(PyBackedStr::try_from(line.cast_into::<PyString>()?)?);
                 Ok(())
             };
-            // A list or tuple is by far the common case and can be walked by index,
-            // which skips constructing a Python iterator and calling `__next__` once
-            // per line.
-            if let Ok(list) = lines.cast::<PyList>() {
+            if let Ok(list) = list {
                 for line in list {
-                    push(&line)?;
-                }
-            } else if let Ok(tuple) = lines.cast::<PyTuple>() {
-                for line in tuple {
-                    push(&line)?;
+                    push(line)?;
                 }
             } else {
                 for line in lines.try_iter()? {
-                    push(&line?)?;
+                    push(line?)?;
                 }
             }
-            (buf, Some(spans))
+            (backed, false)
         };
 
-        py.detach(move || {
-            let borrowed: Vec<&str> = match &spans {
-                Some(spans) => spans.iter().map(|&(s, e)| &buf[s..e]).collect(),
-                None => buf.lines().collect(),
-            };
-            let mut tree = shared.tree.write_py()?;
-            hier_config_core::parser::load_fast(&mut tree, &borrowed, run_post_load)
+        let (result, backed) = py.detach(move || {
+            let result = shared.tree.write_py().and_then(|mut tree| {
+                if split_text {
+                    hier_config_core::parser::load_fast_text(&mut tree, &backed[0], run_post_load)
+                } else {
+                    hier_config_core::parser::load_fast(&mut tree, &backed, run_post_load)
+                }
                 .map_err(to_py_err)
-        })
+            });
+            (result, backed)
+        });
+        drop(backed);
+        result
     }
 
     /// Reads and parses an on-disk config file into this tree inside a single FFI call.
@@ -1144,13 +1148,13 @@ impl PyHConfig {
             // an upper bound on the row count. Calling `all_children` purely to size
             // this would walk the whole tree an extra time and allocate a `Vec` to
             // throw away.
-            let mut rows = Vec::with_capacity(tree.arena.len());
+            let mut rows = Vec::with_capacity(tree.storage_len());
             // Tags and comments are empty on the overwhelming majority of lines.
             // Frozensets are immutable, so one shared instance can back every such
             // line instead of allocating two throwaway objects per line.
             let empty_set: Py<PyAny> = PyFrozenSet::empty(py)?.into_any().unbind();
             for node_id in tree.all_children_sorted(base.node_id) {
-                let node = &tree.arena[node_id];
+                let node = &tree[node_id];
                 // v3 dumped the recursive union of a node's own tags with its
                 // descendants', which is what `Tree::tags` computes.
                 let node_tags = tree.tags(node_id);
@@ -1342,7 +1346,7 @@ impl PyHConfig {
                 .into_iter()
                 .enumerate()
             {
-                let order_weight = tree.arena.get(node_id).map_or(0, |n| n.order_weight);
+                let order_weight = tree.get(node_id).map_or(0, |n| n.order_weight);
                 let data = node_data.get(&node_id);
                 let facts = data.and_then(|d| d.facts.as_ref());
                 let instances = data.and_then(|d| d.instances.as_ref());
@@ -1471,9 +1475,7 @@ impl PyHConfig {
             };
             if order_weight != 0 {
                 let mut tree = base.tree.write_node(node_id)?;
-                if let Some(node) = tree.arena.get_mut(node_id) {
-                    node.order_weight = order_weight;
-                }
+                tree.set_node_order_weight(node_id, order_weight);
             }
             if facts.is_none(py) && instances.is_none(py) {
                 continue;

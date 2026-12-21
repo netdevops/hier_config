@@ -289,9 +289,14 @@ impl PyWorkflowRemediation {
 
         let (running_tree, generated_tree) = py
             .detach(move || {
-                let r = Tree::from_str(plat, &running_owned)?;
-                let g = Tree::from_str(plat, &generated_owned)?;
-                Ok::<(Tree, Tree), hier_config_core::tree::TreeError>((r, g))
+                std::thread::scope(|scope| {
+                    let generated = scope.spawn(|| Tree::from_str(plat, &generated_owned));
+                    let running = Tree::from_str(plat, &running_owned);
+                    let generated = generated
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                    Ok::<(Tree, Tree), hier_config_core::tree::TreeError>((running?, generated?))
+                })
             })
             .map_err(to_py_err)?;
 
