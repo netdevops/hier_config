@@ -89,9 +89,5 @@ fn test_cisco_xr_comments_fixup() {
     let iface_id = tree
         .get_child_by_text(tree.root, "interface GigabitEthernet0/0/0/0")
         .unwrap();
-    assert!(
-        tree.arena[iface_id]
-            .comments()
-            .contains("interface comment")
-    );
+    assert!(tree[iface_id].comments().contains("interface comment"));
 }

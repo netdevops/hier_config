@@ -102,10 +102,7 @@ impl PyHConfigChildren {
     /// Return len(self).
     fn __len__(&self) -> PyResult<usize> {
         let tree = self.read_tree()?;
-        Ok(tree
-            .arena
-            .get(self.parent_id)
-            .map_or(0, |n| n.children.len()))
+        Ok(tree.get(self.parent_id).map_or(0, |n| n.children.len()))
     }
 
     #[gen_stub(override_return_type(type_repr="bool", imports=()))]
@@ -121,7 +118,6 @@ impl PyHConfigChildren {
         };
         let tree = self.read_tree()?;
         Ok(tree
-            .arena
             .get(self.parent_id)
             .is_some_and(|n| n.children.contains(text.as_str())))
     }
@@ -134,7 +130,7 @@ impl PyHConfigChildren {
         #[gen_stub(override_type(type_repr="int | str", imports=()))] item: &Bound<'_, PyAny>,
     ) -> PyResult<Py<PyAny>> {
         let tree = self.read_tree()?;
-        let Some(parent_node) = tree.arena.get(self.parent_id) else {
+        let Some(parent_node) = tree.get(self.parent_id) else {
             if item.extract::<isize>().is_ok() || item.cast::<PySlice>().is_ok() {
                 return Err(PyIndexError::new_err("list index out of range"));
             }
@@ -218,7 +214,6 @@ impl PyHConfigChildren {
         let len = {
             let tree = self.read_tree()?;
             let parent_node = tree
-                .arena
                 .get(self.parent_id)
                 .ok_or_else(|| PyIndexError::new_err("list index out of range"))?;
             isize::try_from(parent_node.children.len())
@@ -261,7 +256,7 @@ impl PyHConfigChildren {
         #[gen_stub(override_type(type_repr="_D | None", imports=()))] default: Option<Py<PyAny>>,
     ) -> PyResult<Py<PyAny>> {
         let tree = self.read_tree()?;
-        if let Some(parent_node) = tree.arena.get(self.parent_id)
+        if let Some(parent_node) = tree.get(self.parent_id)
             && let Some(child_id) = parent_node.children.get(key)
         {
             drop(tree);
@@ -291,7 +286,7 @@ impl PyHConfigChildren {
             return Err(PyValueError::new_err("item not found in children"));
         };
         let tree = self.read_tree()?;
-        let Some(parent_node) = tree.arena.get(self.parent_id) else {
+        let Some(parent_node) = tree.get(self.parent_id) else {
             return Err(PyValueError::new_err("item not found in children"));
         };
         parent_node
@@ -345,8 +340,7 @@ impl PyHConfigChildren {
     pub fn clear(&self) -> PyResult<()> {
         let to_remove: Vec<NodeId> = {
             let tree = self.read_tree()?;
-            tree.arena
-                .get(self.parent_id)
+            tree.get(self.parent_id)
                 .map_or_else(Vec::new, |n| n.children.iter().collect())
         };
         {
@@ -380,9 +374,7 @@ impl PyHConfigChildren {
         if let Ok(text) = child_or_text.extract::<String>() {
             let child_id = {
                 let tree = self.read_tree()?;
-                tree.arena
-                    .get(self.parent_id)
-                    .and_then(|n| n.children.get(&text))
+                tree.get(self.parent_id).and_then(|n| n.children.get(&text))
             };
             if let Some(id) = child_id {
                 let mut tree = self.write_tree()?;
@@ -393,8 +385,7 @@ impl PyHConfigChildren {
             let child_node_id = child_base.as_ref().node_id;
             let is_child = {
                 let tree = self.read_tree()?;
-                tree.arena
-                    .get(self.parent_id)
+                tree.get(self.parent_id)
                     .is_some_and(|n| n.children.index_of(child_node_id).is_some())
             };
             if is_child {
@@ -406,8 +397,7 @@ impl PyHConfigChildren {
             let child_node_id = child_base.node_id;
             let is_child = {
                 let tree = self.read_tree()?;
-                tree.arena
-                    .get(self.parent_id)
+                tree.get(self.parent_id)
                     .is_some_and(|n| n.children.index_of(child_node_id).is_some())
             };
             if is_child {
@@ -451,7 +441,6 @@ impl PyHConfigChildren {
     fn __iter__(&self) -> PyResult<PyHConfigChildrenIter> {
         let tree = self.read_tree()?;
         let child_ids = tree
-            .arena
             .get(self.parent_id)
             .map_or_else(Vec::new, |n| n.children.as_slice().to_vec());
         Ok(PyHConfigChildrenIter {
@@ -473,11 +462,9 @@ impl PyHConfigChildren {
             let my_tree = self.read_tree()?;
             let other_tree = other_children.read_tree()?;
             let my_items = my_tree
-                .arena
                 .get(self.parent_id)
                 .map_or(&[][..], |n| n.children.as_slice());
             let other_items = other_tree
-                .arena
                 .get(other_children.parent_id)
                 .map_or(&[][..], |n| n.children.as_slice());
             if my_items.len() != other_items.len() {
@@ -487,8 +474,8 @@ impl PyHConfigChildren {
                 return true.into_py_any(py);
             }
             for (&a, &b) in my_items.iter().zip(other_items.iter()) {
-                let text_a = my_tree.arena.get(a).map(|n| &n.text);
-                let text_b = other_tree.arena.get(b).map(|n| &n.text);
+                let text_a = my_tree.get(a).map(|n| &n.text);
+                let text_b = other_tree.get(b).map(|n| &n.text);
                 if text_a != text_b {
                     return false.into_py_any(py);
                 }
@@ -521,9 +508,9 @@ impl PyHConfigChildren {
 
         let mut hasher = DefaultHasher::new();
         let tree = self.read_tree()?;
-        if let Some(parent_node) = tree.arena.get(self.parent_id) {
+        if let Some(parent_node) = tree.get(self.parent_id) {
             for &c in parent_node.children.as_slice() {
-                if let Some(c_node) = tree.arena.get(c) {
+                if let Some(c_node) = tree.get(c) {
                     c_node.text.hash(&mut hasher);
                 }
             }
@@ -538,10 +525,7 @@ impl PyHConfigChildren {
 
     fn __repr__(&self) -> PyResult<String> {
         let tree = self.read_tree()?;
-        let len = tree
-            .arena
-            .get(self.parent_id)
-            .map_or(0, |n| n.children.len());
+        let len = tree.get(self.parent_id).map_or(0, |n| n.children.len());
         Ok(format!("<HConfigChildren len={len}>"))
     }
 }

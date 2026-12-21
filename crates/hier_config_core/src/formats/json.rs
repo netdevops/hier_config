@@ -173,9 +173,9 @@ pub(crate) fn split_text(text: &str) -> (&str, Option<&str>) {
 
 fn node_to_object(tree: &Tree, node_id: NodeId) -> Map<String, Value> {
     let mut result = Map::new();
-    for child_id in tree.arena[node_id].children.iter() {
-        let (key, payload) = split_text(&tree.arena[child_id].text);
-        if tree.arena[child_id].children.is_empty() {
+    for child_id in tree[node_id].children.iter() {
+        let (key, payload) = split_text(&tree[child_id].text);
+        if tree[child_id].children.is_empty() {
             match payload {
                 Some(raw) => store_member(&mut result, key, leaf_value(raw), false),
                 // `from_json` only emits a single-word childless node for an
