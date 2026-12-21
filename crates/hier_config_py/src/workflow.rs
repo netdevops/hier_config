@@ -289,14 +289,20 @@ impl PyWorkflowRemediation {
 
         let (running_tree, generated_tree) = py
             .detach(move || {
-                let r = Tree::from_str(plat, &running_owned)?;
-                let g = Tree::from_str(plat, &generated_owned)?;
-                Ok::<(Tree, Tree), hier_config_core::tree::TreeError>((r, g))
+                std::thread::scope(|scope| {
+                    let generated = scope.spawn(|| Tree::from_str(plat, &generated_owned));
+                    let running = Tree::from_str(plat, &running_owned);
+                    let generated = generated
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                    Ok::<(Tree, Tree), hier_config_core::tree::TreeError>((running?, generated?))
+                })
             })
             .map_err(to_py_err)?;
 
-        let running_hconfig = create_py_hconfig(py, running_tree, plat, driver_obj.clone_ref(py))?;
-        let generated_hconfig = create_py_hconfig(py, generated_tree, plat, driver_obj)?;
+        let running_hconfig =
+            create_py_hconfig(py, running_tree, plat, driver_obj.clone_ref(py), None)?;
+        let generated_hconfig = create_py_hconfig(py, generated_tree, plat, driver_obj, None)?;
 
         let inst = cls.call1((running_hconfig, generated_hconfig))?;
         Ok(inst.into_any().unbind())
@@ -382,7 +388,13 @@ impl PyWorkflowRemediation {
         })?;
 
         let driver_obj = running_bound.getattr("driver")?.unbind();
-        let hconfig = create_py_hconfig(py, delta_tree, platform, driver_obj)?;
+        let hconfig = create_py_hconfig(
+            py,
+            delta_tree,
+            platform,
+            driver_obj,
+            Some(&running_base.tree),
+        )?;
 
         // Driver-level transforms (#180), then user plugins (#181).
         let bound = hconfig.bind(py);
@@ -429,8 +441,16 @@ impl PyWorkflowRemediation {
             Ok::<Tree, PyErr>(roll)
         })?;
 
+        // Rollback is built from the generated config's rules, so it can reuse
+        // that tree's sync only when the generated config shares this driver.
         let driver_obj = running_bound.getattr("driver")?.unbind();
-        let hconfig = create_py_hconfig(py, delta_tree, platform, driver_obj)?;
+        let hconfig = create_py_hconfig(
+            py,
+            delta_tree,
+            platform,
+            driver_obj,
+            Some(&generated_base.tree),
+        )?;
         let _ = self.rollback_config.set(hconfig.clone_ref(py));
         Ok(self.rollback_config.get().unwrap().clone_ref(py))
     }

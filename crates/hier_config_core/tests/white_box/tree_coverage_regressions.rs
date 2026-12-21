@@ -1,6 +1,6 @@
-use hier_config_core::arena::{Arena, NodeId};
-use hier_config_core::models::{MatchRule, ParentAllowsDuplicateChildRule, UnusedObjectRule};
-use hier_config_core::{Tree, TreeError};
+use crate::arena::{Arena, NodeId};
+use crate::models::{MatchRule, ParentAllowsDuplicateChildRule, UnusedObjectRule};
+use crate::{Tree, TreeError};
 use std::collections::BTreeSet;
 
 const fn missing() -> NodeId {
