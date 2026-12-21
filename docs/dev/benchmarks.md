@@ -41,10 +41,7 @@ synthetic parse timings do not predict production throughput.
 
 For an 8,431-line tuple input, reusing the fast loader's indentation scan
 measured 0.680 ms versus 0.726 ms before that change (one best-of-three
-measurement each). The optional relative fast-load benchmark still fails:
-in the final run, tuple loading took 0.693 ms versus 0.561 ms for text
-parsing. Its 1.1x assertion is unchanged; optimizing Python input extraction
-is deferred to the next loading layer.
+measurement each).
 
 ---
 

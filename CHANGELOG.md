@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   backtracking regexes. A prefilter-proven nonmatch can now avoid an error that
   previously hit the backtracking limit; possible matches still report limit
   failures. Python signatures are unchanged. See `docs/dev/benchmarks.md` for
-  measurements against v3.7.0.
+  measurements against v3.7.0. (#320)
 - Faster parsing, remediation, `future()`, rollback and diffs. The 4.0 Python API is unchanged. Speedups over 4.0.0 are 1.1-2.0x, measured in `docs/dev/benchmarks.md`. Tree storage is now private to the core crate. Child lookup uses a linear-to-hashed index with cached `SipHash` hashes, and the arena reserves capacity before bulk inserts. (#319)
 
 ### Fixed
