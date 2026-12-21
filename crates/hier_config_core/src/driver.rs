@@ -202,6 +202,17 @@ impl DriverRules {
         }));
         Some(resolved)
     }
+
+    /// Reports whether any negation rules exist that use `Replace` strategy (negate-with).
+    #[inline]
+    #[must_use]
+    pub(crate) fn has_negate_with(&self) -> bool {
+        !self.negate_with.is_empty()
+            || self
+                .negation
+                .iter()
+                .any(|r| r.strategy == NegationStrategy::Replace)
+    }
 }
 
 fn validate_negate_with(rule: &NegationDefaultWithRule) -> Result<(), String> {
@@ -260,6 +271,14 @@ impl Driver {
     /// assert!(!driver.rules.idempotent_commands.is_empty());
     /// ```
     pub fn for_platform(platform: Platform) -> Self {
+        // Cloning the shared copy is several times cheaper than deserialising the
+        // embedded rules JSON, which every new tree would otherwise repeat.
+        (*Self::cached_for_platform(platform)).clone()
+    }
+
+    /// Deserialises the platform's embedded rules; [`Self::cached_for_platform`]
+    /// does this once per platform.
+    pub(crate) fn deserialize_for_platform(platform: Platform) -> Self {
         #[derive(Deserialize)]
         struct PlatformData {
             #[serde(default)]
@@ -294,11 +313,11 @@ impl Driver {
 
     /// Returns a cached, shared [`Driver`] for `platform`.
     ///
-    /// `for_platform` deserializes the platform's entire embedded rules JSON on every
-    /// call. Call sites that only need a driver's syntax (e.g. negation/declaration
-    /// prefixes) rather than a one-off owned `Driver` — such as the per-call
-    /// `driver_swap_negation` Python binding — should use this instead so the
-    /// deserialization happens once per platform for the life of the process.
+    /// The embedded rules JSON is deserialized once per platform for the life of
+    /// the process. Call sites that only read a driver's syntax (e.g.
+    /// negation/declaration prefixes), such as the per-call
+    /// `driver_swap_negation` Python binding, should use this rather than
+    /// [`Self::for_platform`], which clones it.
     ///
     /// # Panics
     ///
@@ -313,7 +332,7 @@ impl Driver {
             return Arc::clone(driver);
         }
 
-        let driver = Arc::new(Self::for_platform(platform));
+        let driver = Arc::new(Self::deserialize_for_platform(platform));
         Arc::clone(
             cache
                 .write()
@@ -424,21 +443,18 @@ impl Driver {
         }
 
         for rule in resolved {
-            if !is_lineage_match(&rule.match_rules) {
-                continue;
-            }
             match rule.strategy {
-                NegationStrategy::Replace => {}
-                NegationStrategy::Default => {
+                NegationStrategy::Default if is_lineage_match(&rule.match_rules) => {
                     let stripped = self.text_without_negation(text);
                     return Ok(format!("default {stripped}"));
                 }
-                NegationStrategy::RegexSub => {
+                NegationStrategy::RegexSub if is_lineage_match(&rule.match_rules) => {
                     let negated = format!("{}{}", self.negation_prefix, text);
                     let re = rule_regex(&rule.search)?;
                     let rust_replace = python_replacement(&re, &rule.replace)?;
                     return Ok(re.replace_all(&negated, rust_replace.as_str()).to_string());
                 }
+                _ => {}
             }
         }
 
@@ -489,31 +505,74 @@ impl Driver {
         has_children: bool,
         is_lineage_match: impl Fn(&[MatchRule]) -> bool,
     ) -> Option<String> {
-        for exit_rule in &self.rules.sectional_exiting {
-            if is_lineage_match(&exit_rule.match_rules) {
-                if !exit_rule.exit_text.is_empty() {
-                    // Python applies the Huawei VRP `exit` -> `quit` mapping in
-                    // `HuaweiVrpDriver.sectional_exit` *after* the rule lookup has
-                    // returned, so a rule that explicitly declares the generic
-                    // default still renders as the platform token. Route the literal
-                    // through the platform default to keep that parity; this is a
-                    // no-op for every platform except Huawei VRP. Compare against
-                    // `"exit"` exactly, matching Python's plain `==`.
-                    if exit_rule.exit_text == "exit" {
-                        return Some(
-                            crate::platforms::default_sectional_exit(self.platform).to_string(),
-                        );
-                    }
-                    return Some(exit_rule.exit_text.clone());
+        self.sectional_exit_line(has_children, is_lineage_match)
+            .map(|(text, _)| text.to_string())
+    }
+
+    /// Every text [`Self::sectional_exit_line`] can return, in rule order, possibly
+    /// with repeats.
+    pub fn possible_sectional_exit_texts(&self) -> impl Iterator<Item = &str> {
+        let default = crate::platforms::default_sectional_exit(self.platform);
+        self.rules
+            .sectional_exiting
+            .iter()
+            .filter(|rule| !rule.exit_text.is_empty())
+            .map(move |rule| {
+                if rule.exit_text == "exit" {
+                    default
+                } else {
+                    rule.exit_text.as_str()
                 }
-                return None;
+            })
+            .chain(std::iter::once(default))
+    }
+
+    /// Like [`Self::sectional_exit`], borrowing the exit text and also returning
+    /// whether it renders at the parent's indentation level.
+    ///
+    /// Both come from the first matching `sectional_exiting` rule, so renderers
+    /// evaluate the lineage rules once per node instead of twice.
+    pub fn sectional_exit_line(
+        &self,
+        has_children: bool,
+        is_lineage_match: impl Fn(&[MatchRule]) -> bool,
+    ) -> Option<(&str, bool)> {
+        self.sectional_exit_line_where(has_children, |_, rules| is_lineage_match(rules))
+    }
+
+    /// Like [`Self::sectional_exit_line`], also passing each rule's index in
+    /// `sectional_exiting` so callers can consult a precomputed candidate set.
+    pub fn sectional_exit_line_where(
+        &self,
+        has_children: bool,
+        is_lineage_match: impl Fn(usize, &[MatchRule]) -> bool,
+    ) -> Option<(&str, bool)> {
+        for (index, exit_rule) in self.rules.sectional_exiting.iter().enumerate() {
+            if is_lineage_match(index, &exit_rule.match_rules) {
+                if exit_rule.exit_text.is_empty() {
+                    return None;
+                }
+                // Python applies the Huawei VRP `exit` -> `quit` mapping in
+                // `HuaweiVrpDriver.sectional_exit` *after* the rule lookup has
+                // returned, so a rule that explicitly declares the generic
+                // default still renders as the platform token. Route the literal
+                // through the platform default to keep that parity; this is a
+                // no-op for every platform except Huawei VRP. Compare against
+                // `"exit"` exactly, matching Python's plain `==`.
+                let text = if exit_rule.exit_text == "exit" {
+                    crate::platforms::default_sectional_exit(self.platform)
+                } else {
+                    exit_rule.exit_text.as_str()
+                };
+                return Some((text, exit_rule.exit_text_parent_level));
             }
         }
-        if has_children {
-            Some(crate::platforms::default_sectional_exit(self.platform).to_string())
-        } else {
-            None
-        }
+        has_children.then(|| {
+            (
+                crate::platforms::default_sectional_exit(self.platform),
+                false,
+            )
+        })
     }
 
     /// Computes the idempotency key for a node's lineage.
@@ -541,62 +600,86 @@ impl Driver {
         lineage_texts: &[&str],
         match_rules: &[MatchRule],
     ) -> Result<Vec<String>, String> {
-        if lineage_texts.len() != match_rules.len() {
-            return Ok(Vec::new());
-        }
-
-        lineage_texts
-            .iter()
-            .zip(match_rules.iter())
-            .map(|(text, rule)| self.idempotency_component_key(text, rule))
-            .collect()
+        let mut key = Vec::new();
+        self.try_idempotency_key_into(lineage_texts, match_rules, &mut key)?;
+        Ok(key)
     }
 
-    fn idempotency_component_key(&self, text: &str, rule: &MatchRule) -> Result<String, String> {
-        let normalized_text = self.text_without_negation(text);
-        let mut parts = Vec::new();
+    /// [`Self::try_idempotency_key`] written into `key`, reusing the strings it
+    /// already holds.
+    ///
+    /// Remediation compares a node's key against every candidate sibling's, so
+    /// rebuilding each component from fresh `String`s dominated the comparison.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid or unsupported capture-producing patterns.
+    pub fn try_idempotency_key_into(
+        &self,
+        lineage_texts: &[&str],
+        match_rules: &[MatchRule],
+        key: &mut Vec<String>,
+    ) -> Result<(), String> {
+        if lineage_texts.len() != match_rules.len() {
+            key.clear();
+            return Ok(());
+        }
+        key.resize_with(lineage_texts.len(), String::new);
+        for ((text, rule), component) in lineage_texts.iter().zip(match_rules).zip(key.iter_mut()) {
+            component.clear();
+            self.write_idempotency_component(text, rule, component)?;
+        }
+        Ok(())
+    }
 
-        // equals
+    /// Writes one lineage level's key: its parts joined by `;`.
+    fn write_idempotency_component(
+        &self,
+        text: &str,
+        rule: &MatchRule,
+        out: &mut String,
+    ) -> Result<(), String> {
+        fn part(out: &mut String, kind: &str, value: &str) {
+            if !out.is_empty() {
+                out.push(';');
+            }
+            out.push_str(kind);
+            out.push('|');
+            out.push_str(value);
+        }
+        let normalized_text = self.text_without_negation(text);
+
         if let Some(equals) = &rule.equals {
             match equals {
-                StringPattern::Single(s) => parts.push(format!("equals|{s}")),
-                StringPattern::Multiple(_) => parts.push(format!("equals|{text}")),
+                StringPattern::Single(s) => part(out, "equals", s),
+                StringPattern::Multiple(_) => part(out, "equals", text),
             }
         }
-
-        // startswith
         if let Some(startswith) = &rule.startswith
             && let Some(matched) = match_prefix(normalized_text, startswith)
         {
-            parts.push(format!("startswith|{matched}"));
+            part(out, "startswith", matched);
         }
-
-        // endswith
         if let Some(endswith) = &rule.endswith
             && let Some(matched) = match_suffix(normalized_text, endswith)
         {
-            parts.push(format!("endswith|{matched}"));
+            part(out, "endswith", matched);
         }
-
-        // contains
         if let Some(contains) = &rule.contains
             && let Some(matched) = match_contains(normalized_text, contains)
         {
-            parts.push(format!("contains|{matched}"));
+            part(out, "contains", matched);
         }
-
-        // regex
         if let Some(pattern) = &rule.re_search
             && let Some(key) = Self::key_from_regex(pattern, normalized_text, text)?
         {
-            parts.push(format!("re|{key}"));
+            part(out, "re", &key);
         }
-
-        if parts.is_empty() {
-            parts.push(format!("text|{normalized_text}"));
+        // Every part is non-empty (`kind|value`), so an empty buffer means none matched.
+        if out.is_empty() {
+            part(out, "text", normalized_text);
         }
-
-        Ok(parts.join(";"))
+        Ok(())
     }
 
     fn key_from_regex(

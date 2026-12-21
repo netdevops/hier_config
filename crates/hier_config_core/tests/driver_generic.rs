@@ -72,27 +72,23 @@ aaa group server radius RADIUS_GROUP2
     let base_remediation = running_tree.config_to_get_to(&generated_tree).unwrap();
     let mut remediation_tree = Tree::new(driver);
 
-    let child_ids: Vec<_> = base_remediation.arena[base_remediation.root]
+    let child_ids: Vec<_> = base_remediation[base_remediation.root]
         .children
         .iter()
         .collect();
     for &child_id in &child_ids {
-        let text = base_remediation.arena[child_id].text.as_ref();
+        let text = base_remediation[child_id].text.as_ref();
         if let Some(rest) = text.strip_prefix("no aaa group server ") {
             let original_text = format!("aaa group server {rest}");
-            if let Some(running_section_id) = running_tree.arena[running_tree.root]
-                .children
-                .get(&original_text)
+            if let Some(running_section_id) =
+                running_tree[running_tree.root].children.get(&original_text)
             {
                 let parent = remediation_tree
                     .add_child(remediation_tree.root, &original_text, true, false)
                     .unwrap();
-                let rc_ids: Vec<_> = running_tree.arena[running_section_id]
-                    .children
-                    .iter()
-                    .collect();
+                let rc_ids: Vec<_> = running_tree[running_section_id].children.iter().collect();
                 for &rc_id in &rc_ids {
-                    let rc_text = format!("no {}", running_tree.arena[rc_id].text);
+                    let rc_text = format!("no {}", running_tree[rc_id].text);
                     remediation_tree
                         .add_child(parent, &rc_text, true, false)
                         .unwrap();
@@ -100,7 +96,7 @@ aaa group server radius RADIUS_GROUP2
                 let words: Vec<&str> = original_text.split_whitespace().take(4).collect();
                 let protocol = words.join(" ");
                 for &new_id in &child_ids {
-                    let new_text = base_remediation.arena[new_id].text.as_ref();
+                    let new_text = base_remediation[new_id].text.as_ref();
                     if new_text.starts_with(&protocol) && !new_text.starts_with("no ") {
                         remediation_tree
                             .add_deep_copy_of(

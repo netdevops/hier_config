@@ -123,7 +123,7 @@ jobs:
     - name: Install cargo-llvm-cov
       uses: taiki-e/install-action@cargo-llvm-cov
     - name: Measure Rust core coverage and enforce floor
-      run: cargo llvm-cov --locked --package hier_config_core --fail-under-lines 90
+      run: cargo llvm-cov --locked --package hier_config_core --fail-under-lines 99
 
   cargo-deny:
     # Supply-chain policy: RustSec advisories, licence allow-list, banned and
@@ -216,7 +216,7 @@ jobs:
       # the Python API surface, which is not version-gated, so running it five
       # times only buys duplicate work.
       if: matrix.python-version == env.PYTHON_DEFAULT
-      run: pytest tests/ --cov=hier_config --cov-fail-under=95 --cov-report=term-missing
+      run: pytest tests/ --cov=hier_config --cov-fail-under=100 --cov-report=term-missing
 
   packaging:
     # Regression guard for the defect class where library code imports a package

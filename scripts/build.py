@@ -122,7 +122,7 @@ def _pytest_command(
     if profile:
         command += " --profile --profile-svg"
     if coverage:
-        command += " --cov=hier_config --cov-fail-under=95 --cov-report=term-missing"
+        command += " --cov=hier_config --cov-fail-under=100 --cov-report=term-missing"
     if threaded:
         command += " -n auto"
     return command
@@ -220,7 +220,7 @@ def _check_formats_corpus_command() -> str:
 
 
 @app.command()
-def rust_coverage(*, fail_under: int = 90) -> None:
+def rust_coverage(*, fail_under: int = 99) -> None:
     """Run cargo-llvm-cov on hier_config_core with a line coverage floor."""
     _run(
         f"cargo llvm-cov --locked --package hier_config_core --fail-under-lines={fail_under}"

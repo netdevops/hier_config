@@ -52,7 +52,8 @@ MAX_COST_UNITS = {
     "parse": 0.27,
     "fast_load": 0.27,
     "deepcopy": 0.041,
-    "dump": 0.53,
+    # Raised from 0.53 (set for the removed unsafe helpers) for safe dump().
+    "dump": 0.70,
     "iteration": 0.067,
     "remediation": 0.22,
 }

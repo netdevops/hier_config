@@ -173,9 +173,9 @@ pub(crate) fn split_text(text: &str) -> (&str, Option<&str>) {
 
 fn node_to_object(tree: &Tree, node_id: NodeId) -> Map<String, Value> {
     let mut result = Map::new();
-    for child_id in tree.arena[node_id].children.iter() {
-        let (key, payload) = split_text(&tree.arena[child_id].text);
-        if tree.arena[child_id].children.is_empty() {
+    for child_id in tree[node_id].children.iter() {
+        let (key, payload) = split_text(&tree[child_id].text);
+        if tree[child_id].children.is_empty() {
             match payload {
                 Some(raw) => store_member(&mut result, key, leaf_value(raw), false),
                 // `from_json` only emits a single-word childless node for an
@@ -236,11 +236,8 @@ mod tests {
             None,
         )
         .expect_err("no identity member");
-        assert!(
-            error.to_string().contains("('name', 'id')"),
-            "{}",
-            error.to_string()
-        );
+        let message = error.to_string();
+        assert!(message.contains("('name', 'id')"), "{message}");
     }
 
     #[test]
@@ -251,11 +248,8 @@ mod tests {
             None,
         )
         .expect_err("nested array");
-        assert!(
-            error.to_string().contains("Nested JSON arrays"),
-            "{}",
-            error.to_string()
-        );
+        let message = error.to_string();
+        assert!(message.contains("Nested JSON arrays"), "{message}");
     }
 
     #[test]
@@ -266,11 +260,8 @@ mod tests {
             None,
         )
         .expect_err("whitespace key");
-        assert!(
-            error.to_string().contains("Unsupported JSON key"),
-            "{}",
-            error.to_string()
-        );
+        let message = error.to_string();
+        assert!(message.contains("Unsupported JSON key"), "{message}");
     }
 
     #[test]

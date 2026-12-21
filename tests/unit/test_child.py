@@ -341,7 +341,7 @@ def test_add_shallow_copy_of(platform_a: Platform) -> None:
     assert copied_interface.order_weight == 200
     assert copied_interface.instances == [
         Instance(
-            id=id(interface_a.root),
+            id=id(source_config),
             comments=frozenset(interface_a.comments),
             tags=interface_a.tags,
         ),

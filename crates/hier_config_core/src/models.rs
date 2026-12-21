@@ -40,7 +40,7 @@ impl StringPattern {
 }
 
 fn matches_regex(pattern: &str, text: &str) -> bool {
-    match crate::regex_cache::MatchRegex::cached(pattern) {
+    match crate::regex_cache::MatchRegex::local(pattern) {
         Ok(re) => re.is_match(text).unwrap_or_else(|error| {
             // A bounded-backtracking failure is not a match, but swallowing it
             // silently hides a broken rule; surface it on stderr like the other
@@ -519,4 +519,25 @@ pub enum TextStyle {
     WithoutComments,
     Merged,
     WithComments,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_all_lists_each_variant_once_with_its_ops() {
+        let mut names = BTreeSet::new();
+        for platform in Platform::ALL {
+            // The compile-time exhaustiveness guard accepts every listed platform.
+            Platform::assert_all_is_exhaustive(platform);
+            assert!(names.insert(platform.as_str()), "{platform:?} listed twice");
+            let rules = platform.ops().rules_json();
+            assert!(
+                rules.contains(&format!("\"platform\": \"{}\"", platform.as_str())),
+                "{platform:?} ops carry another platform's rules"
+            );
+        }
+        assert_eq!(names.len(), Platform::ALL.len());
+    }
 }

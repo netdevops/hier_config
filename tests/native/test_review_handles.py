@@ -14,6 +14,7 @@ import pytest
 
 from hier_config import HConfig, Platform
 from hier_config.models import PerLineSubRule
+from hier_config.platforms.cisco_xr.driver import HConfigDriverCiscoIOSXR
 from hier_config.platforms.generic.driver import HConfigDriverGeneric
 
 
@@ -453,3 +454,13 @@ def test_invalid_mutated_driver_regex_is_a_python_error(method: str) -> None:
     with pytest.raises(ValueError, match="per_line_sub"):
         getattr(child, method)(*args)
     assert config.to_lines() == ("command",)
+
+
+def test_deepcopy_sees_in_place_driver_rule_mutation() -> None:
+    """In-place rule list edits invalidate cached rule sync on copies and originals."""
+    driver = HConfigDriverCiscoIOSXR()
+    config = HConfig.from_text(driver, "route-policy P\n  pass\nend-policy\n")
+    config.driver.rules.sectional_exiting.clear()
+    expected = ("route-policy P", "  pass", "  exit")
+    assert copy.deepcopy(config).dump_simple(sectional_exiting=True) == expected
+    assert config.dump_simple(sectional_exiting=True) == expected

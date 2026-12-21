@@ -6,8 +6,10 @@ core, so their unit coverage lives in ``crates/hier_config_core/src/parser.rs``
 tests below still exercise those paths through the public loader.
 """
 
+from collections.abc import Iterator
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import cast
 
 import pytest
 
@@ -166,6 +168,29 @@ def test_get_hconfig_fast_load_with_string_conversion() -> None:
     hostname_child = result.get_child(startswith="hostname")
     assert hostname_child is not None
     assert len(result.children) > 0
+
+
+def test_native_fast_load_does_not_probe_iterable_length() -> None:
+    """The native iterable boundary consumes lines without calling __len__."""
+
+    class Lines:
+        """Track length probes on an otherwise ordinary iterable."""
+
+        def __init__(self) -> None:
+            self.length_calls = 0
+
+        def __iter__(self) -> Iterator[str]:
+            return iter(("hostname sw1",))
+
+        def __len__(self) -> int:
+            self.length_calls += 1
+            return 1
+
+    lines = Lines()
+    config = HConfig(get_hconfig_driver(Platform.GENERIC))
+    config._load_fast_native(lines, run_post_load=False)  # ruff: ignore[private-member-access] - test the native boundary
+    assert lines.length_calls == 0
+    assert config.dump_simple() == ("hostname sw1",)
 
 
 def test_load_from_string_lines_with_banner_start() -> None:
@@ -439,6 +464,35 @@ def test_curly_brace_config_file_path_still_parses(tmp_path: Path) -> None:
     assert config.get_child(equals="set system host-name r1") is not None
 
 
+def test_missing_config_file_path_raises_file_not_found(tmp_path: Path) -> None:
+    """The structured guard defers a missing file to the native loader's error."""
+    with pytest.raises(FileNotFoundError, match="No such file"):
+        HConfig.from_text(Platform.CISCO_IOS, tmp_path / "absent.conf")
+
+
+def test_non_utf8_config_file_path_raises_native_os_error(tmp_path: Path) -> None:
+    """Non-UTF-8 files surface the native error, not UnicodeDecodeError."""
+    config_path = tmp_path / "latin1.conf"
+    config_path.write_bytes(b"\xff\xfehostname r1\n")
+    with pytest.raises(OSError, match="valid UTF-8") as excinfo:
+        HConfig.from_text(Platform.CISCO_IOS, config_path)
+    assert excinfo.type is OSError
+
+
+def test_bracket_prefixed_non_json_file_path_matches_text_load(
+    tmp_path: Path,
+) -> None:
+    """A non-JSON bracket-prefixed file loads identically to the same string."""
+    config_text = "[edit]\nset system host-name r1\n"
+    config_path = tmp_path / "config.set"
+    config_path.write_text(config_text, encoding="utf-8")
+    from_path = HConfig.from_text(Platform.JUNIPER_JUNOS, config_path)
+    from_string = HConfig.from_text(Platform.JUNIPER_JUNOS, config_text)
+
+    assert from_path.to_lines() == from_string.to_lines()
+    assert from_path.get_child(equals="set system host-name r1") is not None
+
+
 def test_dump_round_trip_is_idempotent_for_collapsed_vlan_list() -> None:
     """A dump holds the post-callback tree, so reloading must not re-run them (#302).
 
@@ -458,3 +512,128 @@ def test_dump_round_trip_is_idempotent_for_collapsed_vlan_list() -> None:
 
     again = HConfig.from_dump(Platform.CISCO_IOS, restored.dump())
     assert tuple(child.text for child in again.all_children()) == original
+
+
+_SPLITLINES_TEXT = (
+    "hostname a\rinterface b\u2028 description c\x0bntp server d\x85"
+    "vlan e\r\n name f\x0cvlan g\x1c\x1d\x1e\u2029snmp h\n"
+)
+
+
+def test_from_lines_str_splits_on_every_str_splitlines_boundary() -> None:
+    """A str given to from_lines splits exactly as ``str.splitlines()`` does."""
+    from_str = HConfig.from_lines(Platform.CISCO_IOS, _SPLITLINES_TEXT)
+    from_list = HConfig.from_lines(Platform.CISCO_IOS, _SPLITLINES_TEXT.splitlines())
+    assert from_str.dump_simple() == from_list.dump_simple()
+    assert from_str.get_child(equals="vlan e") is not None
+
+
+def test_from_lines_str_subclass_is_not_converted_with_str() -> None:
+    """A str subclass's ``__str__()`` override does not replace its text."""
+
+    class _CustomString(str):  # ruff: ignore[subclass-builtin] - the subclass is the input under test
+        __slots__ = ()
+
+        def __str__(self) -> str:
+            return "hostname converted"
+
+    config = HConfig.from_lines(Platform.CISCO_IOS, _CustomString("hostname original"))
+
+    assert config.to_lines() == ("hostname original",)
+
+
+def test_from_lines_rejects_non_str_tuple_items() -> None:
+    """Tuple items, which are borrowed rather than copied, must also be str."""
+    # Deliberately mistyped input, as an untyped caller could pass.
+    lines = cast("tuple[str, ...]", ("hostname r1", 3))
+    with pytest.raises(TypeError, match="'int' object cannot be cast as 'str'"):
+        HConfig.from_lines(Platform.CISCO_IOS, lines)
+
+
+def test_native_fast_loader_splits_python_line_boundaries() -> None:
+    text = "hostname a\rinterface b\u2028 description c\x0bntp server d\x85vlan e\r\n name f"
+    expected = HConfig.from_lines(Platform.CISCO_IOS, text.splitlines())
+    actual = HConfig(driver=get_hconfig_driver(Platform.CISCO_IOS))
+    actual._load_fast_native(text, run_post_load=True)  # ruff: ignore[private-member-access] - test the native boundary
+    assert actual.dump_simple() == expected.dump_simple()
+
+
+def test_native_fast_loader_tuple_subclasses_and_surrogates() -> None:
+    class Line(str):  # ruff: ignore[subclass-builtin] - subclass behavior is under test
+        """Force the general extraction path."""
+
+        __slots__ = ()
+
+    lines = ("interface a", Line(" description d"), "hostname r1")
+    expected = HConfig.from_lines(Platform.CISCO_IOS, list(lines)).dump_simple()
+    actual = HConfig(driver=get_hconfig_driver(Platform.CISCO_IOS))
+    actual._load_fast_native(lines, run_post_load=True)  # ruff: ignore[private-member-access] - test the native boundary
+    assert actual.dump_simple() == expected
+
+    rejected = HConfig(driver=get_hconfig_driver(Platform.CISCO_IOS))
+    with pytest.raises(UnicodeEncodeError):
+        rejected._load_fast_native(("hostname \ud800",), run_post_load=True)  # ruff: ignore[private-member-access] - test the native boundary
+    assert not rejected.dump_simple()
+
+
+def test_from_lines_subclass_iteration_and_splitlines() -> None:
+    class CustomText(str):  # ruff: ignore[subclass-builtin] - subclass behavior is under test
+        """Customize string splitting."""
+
+        __slots__ = ()
+
+        def splitlines(self, keepends: bool = False) -> list[str]:  # ruff: ignore[boolean-type-hint-positional-argument, boolean-default-value-positional-argument] - match str.splitlines
+            ending = "\n" if keepends else ""
+            return [f"{self.partition(' ')[0]} overridden{ending}"]
+
+    class ReversedLines(list[str]):  # ruff: ignore[subclass-builtin] - subclass behavior is under test
+        """Reverse the list's iteration order."""
+
+        def __iter__(self) -> Iterator[str]:
+            return reversed(self)
+
+    class ReversedTuple(tuple[str, ...]):
+        """Reverse the tuple's iteration order."""
+
+        __slots__ = ()
+
+        def __iter__(self) -> Iterator[str]:
+            return reversed(self)
+
+    class CustomTextWithList(str):  # ruff: ignore[subclass-builtin] - subclass behavior is under test
+        """Return a list subclass from the splitter."""
+
+        __slots__ = ()
+
+        def splitlines(self, keepends: bool = False) -> list[str]:  # ruff: ignore[boolean-type-hint-positional-argument, boolean-default-value-positional-argument] - match str.splitlines
+            ending = "\n" if keepends else ""
+            return ReversedLines(
+                [f" description d{ending}", f"interface {self}{ending}"]
+            )
+
+    assert HConfig.from_lines(
+        Platform.CISCO_IOS, CustomText("hostname ignored")
+    ).to_lines() == ("hostname overridden",)
+    config = HConfig.from_lines(
+        Platform.CISCO_IOS, ReversedLines([" description d", "interface a"])
+    )
+    assert config.dump_simple() == ("interface a", "  description d")
+    config = HConfig.from_lines(Platform.CISCO_IOS, CustomTextWithList("a"))
+    assert config.dump_simple() == ("interface a", "  description d")
+    config = HConfig.from_lines(
+        Platform.CISCO_IOS, ReversedTuple((" description d", "interface a"))
+    )
+    assert config.dump_simple() == ("interface a", "  description d")
+
+
+def test_from_lines_iterables_and_invalid_items() -> None:
+    lines = ("interface a", " description é", "hostname r1")
+    expected = HConfig.from_lines(Platform.CISCO_IOS, list(lines)).dump_simple()
+    assert HConfig.from_lines(Platform.CISCO_IOS, lines).dump_simple() == expected
+    assert HConfig.from_lines(Platform.CISCO_IOS, iter(lines)).dump_simple() == expected
+    assert HConfig.from_lines(Platform.GENERIC, ("banner a\nb",)).dump_simple() == (
+        "banner a b",
+    )
+    for bad in (["hostname r1", 3], ("hostname r1", 3)):
+        with pytest.raises(TypeError):
+            HConfig.from_lines(Platform.CISCO_IOS, cast("list[str]", bad))

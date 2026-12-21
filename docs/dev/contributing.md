@@ -36,7 +36,7 @@ uv run --no-sync ./scripts/build.py lint-and-test
 # Lint only (ruff, mypy, pyright, pylint, yamllint, flynt — run in parallel)
 uv run --no-sync ./scripts/build.py lint
 
-# Tests only (95% coverage required)
+# Tests only (100% Python statement coverage required)
 uv run --no-sync ./scripts/build.py pytest --coverage
 
 # Auto-fix formatting
@@ -72,12 +72,12 @@ Tests mirror the source structure and are split into categories:
 - **`tests/integration/`** — driver remediation scenarios (running config → generated config → remediation), cross-platform remediation/future/difference tests, and roundtrip workflow validation.
 - **`tests/benchmarks/`** — performance benchmarks, skipped by default (run with `uv run --no-sync pytest -m benchmark -v -s`).
 
-Coverage must stay at or above **95%**.
+Python statement coverage must stay at **100%**.
 
 Also run `cargo fmt --check`,
 `cargo clippy --locked --all-targets --all-features -- -D warnings`,
 `cargo test --locked --workspace --all-features`, and
-`cargo llvm-cov --locked --package hier_config_core --fail-under-lines 90`.
+`cargo llvm-cov --locked --package hier_config_core --fail-under-lines 99`.
 See [Testing](testing.md) for native, parity, and shared-corpus coverage.
 
 ## Code quality expectations

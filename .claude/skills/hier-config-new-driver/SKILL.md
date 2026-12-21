@@ -113,10 +113,10 @@ uv run --no-sync ./scripts/build.py lint-and-test
 cargo test --locked --workspace --all-features
 cargo fmt --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo llvm-cov --locked --package hier_config_core --fail-under-lines 47
+cargo llvm-cov --locked --package hier_config_core --fail-under-lines 99
 uv run --no-sync mkdocs build --strict
 ```
 
-All gates must pass (mypy/pyright are strict; Python line coverage has a 95%
-floor and the separate Rust-core gate has a 47% floor). Never lower either
+All gates must pass (mypy/pyright are strict; Python statement coverage has a 100%
+floor and the separate Rust-core line gate has a 99% floor). Never lower either
 gate. Then run the `hier-config-review` skill before opening the PR.

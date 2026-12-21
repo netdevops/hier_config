@@ -1,10 +1,10 @@
-use hier_config_core::arena::NodeId;
-use hier_config_core::models::{
+use crate::arena::NodeId;
+use crate::models::{
     Dump, DumpLine, Instance, MatchRule, OrderingRule, ParentAllowsDuplicateChildRule,
     ReferenceLocation, SectionalExitingRule, SectionalOverwriteNoNegateRule,
     SectionalOverwriteRule, TagRule, TextStyle, UnusedObjectRule,
 };
-use hier_config_core::{Platform, Tree, TreeError};
+use crate::{Platform, Tree, TreeError};
 use std::collections::BTreeSet;
 
 fn tags(values: &[&str]) -> BTreeSet<String> {
@@ -126,6 +126,11 @@ fn accessor_lineage_and_traversal_size_hint_follow_actual_nodes() {
         leaf,
         &[MatchRule::equals("other"), MatchRule::equals("leaf")]
     ));
+    assert!(tree.is_lineage_match(root, &[]));
+    assert!(!tree.is_lineage_match(leaf, &[]));
+    assert!(tree.is_lineage_match(missing(), &[]));
+    assert!(!tree.is_lineage_match(missing(), &[MatchRule::equals("leaf")]));
+    assert!(!tree.is_lineage_match(root, &[MatchRule::equals("branch")]));
 }
 
 #[test]
@@ -248,6 +253,43 @@ fn copies_preserve_only_documented_metadata_and_merge_instances() {
     assert_eq!(dst.arena[copied_leaf].instances().len(), 2);
     assert_eq!(dst.arena[copied_leaf].comments(), &tags(&["leaf comment"]));
     assert!(dst.add_deep_copy_of(dst.root, &src, parent, false).is_err());
+}
+
+#[test]
+fn lineage_match_of_detached_node_follows_its_remaining_chain() {
+    let mut tree = Tree::default();
+    let root = tree.root;
+    let detached = tree.create_child_unattached(root, "orphan");
+    tree.arena[detached].parent = None;
+    assert_eq!(tree.lineage(detached), [detached]);
+    assert!(tree.is_lineage_match(detached, &[MatchRule::equals("orphan")]));
+    assert!(!tree.is_lineage_match(detached, &[MatchRule::equals("other")]));
+    assert!(!tree.is_lineage_match(detached, &[]));
+    assert!(!tree.is_lineage_match(
+        detached,
+        &[MatchRule::equals("root"), MatchRule::equals("orphan")]
+    ));
+
+    let dangling = tree.create_child_unattached(missing(), "dangling");
+    assert_eq!(tree.lineage(dangling), [missing(), dangling]);
+    assert!(!tree.is_lineage_match(dangling, &[MatchRule::equals("dangling")]));
+    assert!(!tree.is_lineage_match(
+        dangling,
+        &[MatchRule::equals("dangling"), MatchRule::equals("dangling")]
+    ));
+}
+
+#[test]
+fn set_order_weight_without_ordering_rules_leaves_weights_untouched() {
+    let mut tree = Tree::default();
+    let root = tree.root;
+    let ids = tree.add_children(root, &["b", "a"]).unwrap();
+    tree.arena[ids[1]].order_weight = -5;
+    assert!(tree.driver.rules.ordering.is_empty());
+    tree.set_order_weight();
+    assert_eq!(tree.arena[ids[0]].order_weight, 0);
+    assert_eq!(tree.arena[ids[1]].order_weight, -5);
+    assert_eq!(tree.sorted_children(root), [ids[1], ids[0]]);
 }
 
 #[test]
@@ -743,4 +785,118 @@ fn tree_error_messages_identify_context() {
     assert!(banner.starts_with("Unterminated banner:"));
     assert!(banner.contains("banner motd ^"));
     assert!(banner.ends_with("their delimiter or by a '!' line."));
+}
+
+#[test]
+fn deep_copy_with_reports_copied_pairs_in_preorder_even_on_failure() {
+    let mut src = Tree::default();
+    let root = src.root;
+    let parent = add(&mut src, root, "parent");
+    let first = add(&mut src, parent, "first");
+    let nested = add(&mut src, first, "nested");
+    let second = add(&mut src, parent, "second");
+    let mut dst = Tree::default();
+    let mut pairs = Vec::new();
+    let copy = dst
+        .add_deep_copy_of_with(dst.root, &src, parent, true, &mut |new, old| {
+            pairs.push((new, old));
+        })
+        .unwrap();
+    let copied = |tree: &Tree, path: &[&str]| {
+        path.iter().fold(copy, |node, text| {
+            if *text == "parent" {
+                node
+            } else {
+                tree.get_child_by_text(node, text).unwrap()
+            }
+        })
+    };
+    assert_eq!(
+        pairs,
+        [
+            (copy, parent),
+            (copied(&dst, &["first"]), first),
+            (copied(&dst, &["first", "nested"]), nested),
+            (copied(&dst, &["second"]), second),
+        ]
+    );
+
+    let duplicated = add(&mut src, root, "duplicated");
+    let kept = add(&mut src, duplicated, "same");
+    src.add_child(duplicated, "same", false, false).unwrap();
+    let mut partial = Vec::new();
+    let result = dst.add_deep_copy_of_with(dst.root, &src, duplicated, false, &mut |new, old| {
+        partial.push((new, old));
+    });
+    assert!(matches!(result, Err(TreeError::DuplicateChild(_))));
+    let copied_parent = dst.get_child_by_text(dst.root, "duplicated").unwrap();
+    assert_eq!(
+        partial,
+        [
+            (copied_parent, duplicated),
+            (dst.get_child_by_text(copied_parent, "same").unwrap(), kept),
+        ]
+    );
+}
+
+#[test]
+fn shallow_copies_keep_tag_semantics_without_allocating_empty_extras() {
+    let mut src = Tree::default();
+    let src_root = src.root;
+    let branch = add(&mut src, src_root, "branch");
+    let tagged = add(&mut src, branch, "tagged");
+    let plain_leaf = add(&mut src, src_root, "plain");
+    src.tags_add(tagged, &["t"]);
+
+    let mut dst = Tree::default();
+    let dst_root = dst.root;
+    let copied_branch = dst
+        .add_shallow_copy_of(dst_root, &src, branch, false)
+        .unwrap();
+    let copied_plain = dst
+        .add_shallow_copy_of(dst_root, &src, plain_leaf, false)
+        .unwrap();
+    // A branch never stores its descendants' tags, and an untouched node keeps
+    // the one-pointer representation instead of an empty extras block.
+    assert!(dst.arena[copied_branch].extras().is_none());
+    assert!(dst.arena[copied_plain].extras().is_none());
+
+    let merged_branch = dst
+        .add_shallow_copy_of(dst_root, &src, branch, true)
+        .unwrap();
+    assert_eq!(merged_branch, copied_branch);
+    assert!(dst.arena[merged_branch].tags().is_empty());
+    assert_eq!(
+        dst.arena[merged_branch].instances(),
+        [Instance {
+            id: u64::from(branch.index),
+            comments: BTreeSet::new(),
+            tags: tags(&["t"]),
+        }]
+    );
+    let merged_leaf = dst
+        .add_shallow_copy_of(copied_branch, &src, tagged, true)
+        .unwrap();
+    assert_eq!(dst.arena[merged_leaf].tags(), &tags(&["t"]));
+    assert_eq!(dst.arena[merged_leaf].instances()[0].tags, tags(&["t"]));
+}
+
+#[test]
+fn rejected_duplicates_leave_arena_and_index_untouched() {
+    let mut tree = Tree::default();
+    let root = tree.root;
+    let first = add(&mut tree, root, "first");
+    let before = tree.clone();
+    let nodes = tree.arena.len();
+    assert!(matches!(
+        tree.add_child(root, " first ", true, false),
+        Err(TreeError::DuplicateChild(_))
+    ));
+    assert_eq!(tree.arena.len(), nodes);
+    assert_eq!(tree, before);
+    assert_eq!(tree.get_child_by_text(root, "first"), Some(first));
+    let second = add(&mut tree, root, "second");
+    let mut expected = before;
+    assert_eq!(add(&mut expected, root, "second"), second);
+    assert_eq!(tree.arena[second].real_indent_level, 0);
 }

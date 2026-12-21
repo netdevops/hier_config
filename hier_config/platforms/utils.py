@@ -1,9 +1,11 @@
 """Shared helpers for platform drivers that transform a parsed config tree."""
 
+from hier_config.platforms.driver_base import core_owned
 from hier_config.platforms.functions import expand_range
 from hier_config.root import HConfig
 
 
+@core_owned
 def split_vlan_id_lists(config: HConfig) -> None:
     """Split a collapsed ``vlan 1,10`` / ``vlan 10-12`` header into one per VLAN.
 
@@ -27,8 +29,6 @@ def split_vlan_id_lists(config: HConfig) -> None:
         try:
             vlan_ids = expand_range(spec)
         except ValueError:
-            continue
-        if not vlan_ids:
             continue
         for vlan_id in vlan_ids:
             config.add_child(f"vlan {vlan_id}", return_if_present=True)

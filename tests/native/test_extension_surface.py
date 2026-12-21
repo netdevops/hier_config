@@ -125,7 +125,10 @@ def test_custom_callback_runs_via_get_hconfig() -> None:
     assert config.dump_simple() == ("hostname sw1", "from-callback")
 
 
-def test_custom_callback_runs_via_get_hconfig_fast_load() -> None:
+@pytest.mark.parametrize("lines", (["hostname sw1"], ("hostname sw1",), "hostname sw1"))
+def test_custom_callback_runs_via_get_hconfig_fast_load(
+    lines: list[str] | tuple[str, ...] | str,
+) -> None:
     """The fast-load constructor honors user callbacks too."""
     driver = _driver()
 
@@ -133,7 +136,7 @@ def test_custom_callback_runs_via_get_hconfig_fast_load() -> None:
         config.add_child("from-callback")
 
     driver.rules.post_load_callbacks.append(_callback)
-    config = get_hconfig_fast_load(driver, ["hostname sw1"])
+    config = get_hconfig_fast_load(driver, lines)
 
     assert config.dump_simple() == ("hostname sw1", "from-callback")
 
@@ -349,6 +352,43 @@ def test_inject_per_line_sub_rule() -> None:
     assert get_hconfig(driver, "\n".join(lines)).dump_simple() == ("hostname sw1",)
 
 
+def test_per_line_substitutions_preserve_order_after_driver_mutation() -> None:
+    driver = _driver()
+    driver.rules.per_line_sub.extend(
+        (
+            PerLineSubRule(search=r"^alias$", replace="intermediate"),
+            PerLineSubRule(search=r"^intermediate$", replace="hostname café"),
+        )
+    )
+    text = "alias\r\ninterface Gi0\u2028 description 東京\u0085"
+    expected = ("hostname café", "interface Gi0", "  description 東京")
+    assert HConfig.from_text(driver, text).to_lines() == expected
+    assert HConfig.from_lines(driver, text.splitlines()).to_lines() == expected
+    assert HConfig.from_lines(driver, tuple(text.splitlines())).to_lines() == expected
+    assert HConfig.from_lines(driver, text).to_lines() == expected
+
+    driver.rules.per_line_sub[1] = PerLineSubRule(
+        search=r"^intermediate$", replace="hostname changed"
+    )
+    assert HConfig.from_text(driver, text).to_lines()[0] == "hostname changed"
+    assert HConfig.from_lines(driver, text.splitlines()).to_lines()[0] == (
+        "hostname changed"
+    )
+
+
+@pytest.mark.parametrize(
+    ("pattern", "line"),
+    (("^a(?x)#[\n|b", "b"), ("^a[[b](]|c", "c")),
+)
+def test_per_line_substitutions_keep_regex_alternatives(
+    pattern: str, line: str
+) -> None:
+    driver = _driver()
+    driver.rules.per_line_sub.append(PerLineSubRule(search=pattern, replace="hit"))
+    assert HConfig.from_lines(driver, (line,)).to_lines() == ("hit",)
+    assert HConfig.from_text(driver, line).to_lines() == ("hit",)
+
+
 def test_inject_indent_adjust_rule() -> None:
     """``indent_adjust`` folds a delimited block into a single line."""
     driver = _driver()
@@ -358,6 +398,19 @@ def test_inject_indent_adjust_rule() -> None:
     config = get_hconfig(driver, "banner motd\nline one\nEOF\nhostname sw1\n")
 
     assert config.dump_simple() == ("banner motd\nline one\nEOF", "hostname sw1")
+
+
+def test_impossible_backtracking_indent_rule_is_a_nonmatch() -> None:
+    driver = _driver()
+    driver.rules.indent_adjust.append(
+        IndentAdjustRule(
+            start_expression=r"^(?:(?=a)a+)+b$",
+            end_expression="^end$",
+        )
+    )
+    impossible = f"{'a' * 128}c"
+    config = HConfig.from_text(driver, f"{impossible}\naaab\nchild\nend\n")
+    assert config.to_lines() == (impossible, "aaab", "  child", "  end")
 
 
 def test_inject_parent_allows_duplicate_child_rule() -> None:

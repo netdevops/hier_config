@@ -11,13 +11,13 @@ This page is for project maintainers and describes the repository's automation.
   Rust documentation with a pinned lint toolchain.
 - **rust-tests**: runs locked Cargo tests using `LINT_TOOLCHAIN` on Linux
   x86_64/native ARM64 (`ubuntu-24.04-arm`), macOS and Windows.
-  **rust-coverage** measures core line coverage with a separate 90% floor.
+  **rust-coverage** measures core line coverage with a separate 99% floor.
   **cargo-deny** checks advisories, licenses and dependency sources.
 - **python-lint**: builds the release extension, then invokes the canonical
   `scripts/build.py lint` (Python linters/type checkers plus stub freshness,
   signature/return-type, corpus and displacement checks).
 - **python-tests**: CPython 3.11–3.14 tests against the compiled extension,
-  with Python coverage enforced at 95% on the default interpreter. Python
+  with Python statement coverage enforced at 100% on the default interpreter. Python
   coverage is not a measurement of native code.
 - **packaging**: builds wheels and an sdist, rebuilds the sdist with its
   lockfile, and imports public modules from the exact wheel in a clean

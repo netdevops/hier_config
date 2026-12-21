@@ -32,7 +32,7 @@ uv run --no-sync ./scripts/build.py lint-and-test
 # Lint only (ruff, mypy, pyright, pylint, yamllint, flynt — run in parallel)
 uv run --no-sync ./scripts/build.py lint
 
-# Tests only (95% coverage required)
+# Tests only (100% Python statement coverage required)
 uv run --no-sync ./scripts/build.py pytest --coverage
 
 # Run a single test
@@ -62,7 +62,7 @@ uv run --no-sync pytest -m v3_differential -v
 cargo fmt --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-features
-cargo llvm-cov --locked --package hier_config_core --fail-under-lines 90
+cargo llvm-cov --locked --package hier_config_core --fail-under-lines 99
 ```
 
 CI facts that matter for changes:
@@ -108,13 +108,13 @@ These are enforced by CI and by reviewers; violations block merges:
 1. **Models**: always subclass the project-local `BaseModel` in `hier_config/models.py` (it sets `frozen=True, extra="forbid"`) — never `pydantic.BaseModel` directly. Model fields use immutable collections only (`tuple`, `frozenset`). Rule models match lineage with `match_rules: tuple[MatchRule, ...]`. **Deliberate exception**: the rule-collection fields on `HConfigDriverRules` (`platforms/driver_base.py`) are intentionally `list[...]` so built-in rules and callbacks can be removed by identity (e.g. `rules.post_load_callbacks.remove(...)`, #286) — do not convert them to tuples.
 2. **Typing**: mypy strict + pyright strict. Full annotations everywhere, including tests. No `Any`, no unjustified `# type: ignore` or `# noqa`.
 3. **Lint**: ruff `select = ["ALL"]` with preview, line length 88. Never loosen lint or coverage configuration to make a change pass.
-4. **TDD**: write a failing test first, confirm it fails for the right reason, implement minimally, run the full suite. 95% coverage floor.
+4. **TDD**: write a failing test first, confirm it fails for the right reason, implement minimally, run the full suite.
 5. **Tests**: flat function-based (no classes except benchmarks); unit tests mirror the source in `tests/unit/` (config views in `tests/unit/platforms/views/`), end-to-end driver scenarios go in `tests/integration/test_<platform>.py`; fixtures are module-scoped in the relevant `conftest.py` reading the sibling `fixtures/` directory; the dominant idiom is `HConfig.from_lines()` → `remediation()` → assert `to_lines()` tuple → `future()` → rollback → assert no `unified_diff()`.
    Native-boundary contracts belong in `tests/native/`, upstream comparisons in
    `tests/parity/`, and shared Rust/Python round-trips in `testdata/cases/`.
    Moving a test to Rust requires identified equivalent assertions, not just a
-   skip marker. Python coverage has a 95% floor; the separate Rust-core gate
-   currently has a 90% floor. Never lower either gate.
+   skip marker. Python statement coverage has a 100% floor; Rust-core line
+   coverage has a 99% floor. Never lower either gate.
 6. **Rules containers**: fields on `HConfigDriverRules` use named module-level default factory functions, not lambdas.
 7. **v3 compatibility**: the v3 names restored in `hier_config/constructors.py`,
    `utils.py`, `models.py`, `root.py`, and `child.py` are a permanent supported

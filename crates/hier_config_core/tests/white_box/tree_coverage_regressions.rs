@@ -1,6 +1,7 @@
-use hier_config_core::arena::{Arena, NodeId};
-use hier_config_core::models::{MatchRule, ParentAllowsDuplicateChildRule, UnusedObjectRule};
-use hier_config_core::{Tree, TreeError};
+use crate::arena::{Arena, NodeId};
+use crate::models::{Instance, MatchRule, ParentAllowsDuplicateChildRule, UnusedObjectRule};
+use crate::tree::Node;
+use crate::{Platform, Tree, TreeError};
 use std::collections::BTreeSet;
 
 const fn missing() -> NodeId {
@@ -64,6 +65,46 @@ fn assigning_an_existing_sibling_preserves_python_list_assignment() {
             Some(ids[replacement_index])
         );
     }
+}
+
+#[test]
+fn stale_node_id_cannot_update_instances_after_slot_reuse() {
+    let mut tree = Tree::default();
+    let root = tree.root;
+    let original = tree.add_child(root, "original", true, false).unwrap();
+    let instance = Instance {
+        id: 1,
+        comments: BTreeSet::from(["original metadata".to_owned()]),
+        tags: BTreeSet::new(),
+    };
+    tree.instances_mut(original).unwrap().push(instance.clone());
+    assert_eq!(tree[original].instances(), [instance]);
+
+    tree.delete_child(original);
+    let replacement = tree.add_child(root, "replacement", true, false).unwrap();
+    assert_eq!(original.index, replacement.index);
+    assert_ne!(original.generation, replacement.generation);
+    assert!(tree.instances_mut(original).is_none());
+    assert!(tree[replacement].instances().is_empty());
+}
+
+#[test]
+fn deleting_a_subtree_skips_a_child_referenced_twice() {
+    let mut tree = Tree::default();
+    let root = tree.root;
+    let parent = tree.add_child(root, "section", true, false).unwrap();
+    let survivor = tree.add_child(root, "survivor", true, false).unwrap();
+    let children = tree.add_children(parent, &["first", "second"]).unwrap();
+    let repeated = children[0];
+    tree.set_child_at(parent, 1, repeated).unwrap();
+    assert_eq!(tree[parent].children.as_slice(), [repeated, repeated]);
+
+    tree.delete_child(parent);
+
+    assert!(tree.get(parent).is_none());
+    assert!(tree.get(repeated).is_none());
+    assert_eq!(tree[root].children.as_slice(), [survivor]);
+    assert_eq!(tree.dump_simple(false), ["survivor"]);
 }
 
 #[test]
@@ -176,4 +217,37 @@ fn unused_object_rule_without_named_capture_reports_error_instead_of_hiding_obje
         tree.try_unused_objects(),
         Err(TreeError::InvalidRegex(_))
     ));
+}
+
+#[test]
+fn renaming_last_child_rebuilds_an_incomplete_index() {
+    // `Children::append` with `update_mapping = false` leaves a sibling out of the
+    // text index; renaming the last child must not trust that index in place.
+    for indexed_count in [1, 9] {
+        for renamed_text in ["d", "b"] {
+            let mut tree = Tree::from_str(Platform::CiscoIos, "").unwrap();
+            for index in 0..indexed_count {
+                tree.add_child(tree.root, &format!("a{index}"), true, false)
+                    .unwrap();
+            }
+            let unindexed = tree.arena.insert(Node::new("b", Some(tree.root)));
+            tree.arena[tree.root]
+                .children
+                .append(&"b".into(), unindexed, false);
+            let last = tree.add_child(tree.root, "c", true, false).unwrap();
+
+            tree.set_text(last, renamed_text);
+
+            let children = &tree.arena[tree.root].children;
+            assert_eq!(
+                children.get("b"),
+                Some(unindexed),
+                "renamed to {renamed_text}"
+            );
+            assert_eq!(children.get("c"), None, "renamed to {renamed_text}");
+            if renamed_text == "d" {
+                assert_eq!(children.get("d"), Some(last));
+            }
+        }
+    }
 }

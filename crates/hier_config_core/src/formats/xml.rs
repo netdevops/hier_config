@@ -84,7 +84,7 @@ pub fn to_xml(tree: &Tree) -> Result<String, FormatError> {
 
 /// Returns the tree's single root node, which XML rendering requires.
 pub(crate) fn single_root(tree: &Tree) -> Result<NodeId, FormatError> {
-    let children = tree.arena[tree.root].children.as_slice();
+    let children = tree[tree.root].children.as_slice();
     match children {
         [only] => Ok(*only),
         _ => Err(FormatError::Invalid(
@@ -179,15 +179,15 @@ fn element_into(
 }
 
 fn node_to_element(tree: &Tree, node_id: NodeId) -> Element {
-    let (tag, payload) = split_text(&tree.arena[node_id].text);
+    let (tag, payload) = split_text(&tree[node_id].text);
     let mut element = Element::new(tag);
-    if tree.arena[node_id].children.is_empty() {
+    if tree[node_id].children.is_empty() {
         element.text = payload.map(xml_text);
         return element;
     }
-    for child_id in tree.arena[node_id].children.iter() {
-        let child_text = Arc::clone(&tree.arena[child_id].text);
-        if !tree.arena[child_id].children.is_empty() {
+    for child_id in tree[node_id].children.iter() {
+        let child_text = Arc::clone(&tree[child_id].text);
+        if !tree[child_id].children.is_empty() {
             element.children.push(node_to_element(tree, child_id));
         } else if let Some(name) = child_text.strip_prefix('@') {
             let (name, raw) = name.split_once(' ').unwrap_or((name, ""));
@@ -244,17 +244,11 @@ fn indent_children(element: &mut Element, level: usize) {
         if !child.children.is_empty() {
             indent_children(child, level + 1);
         }
-        if child
-            .tail
-            .as_deref()
-            .is_none_or(|tail| tail.trim().is_empty())
-        {
-            child.tail = Some(if position == last {
-                own_indentation.clone()
-            } else {
-                child_indentation.clone()
-            });
-        }
+        child.tail = Some(if position == last {
+            own_indentation.clone()
+        } else {
+            child_indentation.clone()
+        });
     }
 }
 
@@ -441,12 +435,7 @@ fn parse(source: &str) -> Result<Element, FormatError> {
                     }
                     continue;
                 }
-                let decoded = quick_xml::escape::unescape(&raw)
-                    .map_err(|error| {
-                        FormatError::Invalid(format!("The config is not valid XML: {error}"))
-                    })?
-                    .into_owned();
-                append_characters(&mut stack, &decoded);
+                append_characters(&mut stack, &raw);
             }
             Event::GeneralRef(entity_ref) if !stack.is_empty() => {
                 let resolved = if let Some(ch) = entity_ref.resolve_char_ref().map_err(|error| {
@@ -564,14 +553,8 @@ fn append_characters(stack: &mut [Element], decoded: &str) {
     let Some(current) = stack.last_mut() else {
         return;
     };
-    // `ElementTree` puts character data before the first child in `text` and
-    // everything after a child in that child's `tail`.
-    if let Some(last_child) = current.children.last_mut() {
-        last_child
-            .tail
-            .get_or_insert_with(String::new)
-            .push_str(decoded);
-    } else {
+    // The config tree stores element text, not the character data after a child.
+    if current.children.is_empty() {
         current
             .text
             .get_or_insert_with(String::new)
@@ -629,11 +612,8 @@ mod tests {
             None,
         )
         .expect_err("no identity child");
-        assert!(
-            error.to_string().contains("Repeated <i>"),
-            "{}",
-            error.to_string()
-        );
+        let message = error.to_string();
+        assert!(message.contains("Repeated <i>"), "{message}");
     }
 
     #[test]
@@ -655,11 +635,9 @@ mod tests {
     fn malformed_documents_are_rejected() {
         let error = from_xml(Driver::for_platform(Platform::CiscoIos), "<a>", None)
             .expect_err("unclosed tag");
-        assert!(
-            error.to_string().starts_with("The config is not valid XML"),
-            "{}",
-            error.to_string()
-        );
+        let message = error.to_string();
+        let prefix = "The config is not valid XML";
+        assert!(message.starts_with(prefix), "{message}");
     }
 
     #[test]
