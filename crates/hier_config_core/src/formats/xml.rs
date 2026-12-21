@@ -84,7 +84,7 @@ pub fn to_xml(tree: &Tree) -> Result<String, FormatError> {
 
 /// Returns the tree's single root node, which XML rendering requires.
 pub(crate) fn single_root(tree: &Tree) -> Result<NodeId, FormatError> {
-    let children = tree.arena[tree.root].children.as_slice();
+    let children = tree[tree.root].children.as_slice();
     match children {
         [only] => Ok(*only),
         _ => Err(FormatError::Invalid(
@@ -179,15 +179,15 @@ fn element_into(
 }
 
 fn node_to_element(tree: &Tree, node_id: NodeId) -> Element {
-    let (tag, payload) = split_text(&tree.arena[node_id].text);
+    let (tag, payload) = split_text(&tree[node_id].text);
     let mut element = Element::new(tag);
-    if tree.arena[node_id].children.is_empty() {
+    if tree[node_id].children.is_empty() {
         element.text = payload.map(xml_text);
         return element;
     }
-    for child_id in tree.arena[node_id].children.iter() {
-        let child_text = Arc::clone(&tree.arena[child_id].text);
-        if !tree.arena[child_id].children.is_empty() {
+    for child_id in tree[node_id].children.iter() {
+        let child_text = Arc::clone(&tree[child_id].text);
+        if !tree[child_id].children.is_empty() {
             element.children.push(node_to_element(tree, child_id));
         } else if let Some(name) = child_text.strip_prefix('@') {
             let (name, raw) = name.split_once(' ').unwrap_or((name, ""));

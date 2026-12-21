@@ -41,12 +41,12 @@ pub fn run_post_load(tree: &mut Tree) {
 }
 
 pub fn rm_ipv6_acl_sequence_numbers(tree: &mut Tree) {
-    let root_children = tree.arena[tree.root].children.as_slice().to_vec();
+    let root_children = tree[tree.root].children.as_slice().to_vec();
     for acl_id in root_children {
-        if tree.arena[acl_id].text.starts_with("ipv6 access-list ") {
-            let entries = tree.arena[acl_id].children.as_slice().to_vec();
+        if tree[acl_id].text.starts_with("ipv6 access-list ") {
+            let entries = tree[acl_id].children.as_slice().to_vec();
             for entry_id in entries {
-                let text = &tree.arena[entry_id].text;
+                let text = &tree[entry_id].text;
                 if text.starts_with("sequence ") {
                     let words: Vec<&str> = text.split_whitespace().collect();
                     if words.len() >= 3 {
@@ -60,13 +60,13 @@ pub fn rm_ipv6_acl_sequence_numbers(tree: &mut Tree) {
 }
 
 pub fn remove_ipv4_acl_remarks(tree: &mut Tree) {
-    let root_children = tree.arena[tree.root].children.as_slice().to_vec();
+    let root_children = tree[tree.root].children.as_slice().to_vec();
     for acl_id in root_children {
-        if tree.arena[acl_id].text.starts_with("ip access-list ") {
-            let entries = tree.arena[acl_id].children.as_slice().to_vec();
+        if tree[acl_id].text.starts_with("ip access-list ") {
+            let entries = tree[acl_id].children.as_slice().to_vec();
             for entry_id in entries {
-                if tree.arena[entry_id].text.starts_with("remark ")
-                    || tree.arena[entry_id].text.as_ref() == "remark"
+                if tree[entry_id].text.starts_with("remark ")
+                    || tree[entry_id].text.as_ref() == "remark"
                 {
                     tree.delete_child(entry_id);
                 }
@@ -76,13 +76,13 @@ pub fn remove_ipv4_acl_remarks(tree: &mut Tree) {
 }
 
 pub fn add_acl_sequence_numbers(tree: &mut Tree) {
-    let root_children = tree.arena[tree.root].children.as_slice().to_vec();
+    let root_children = tree[tree.root].children.as_slice().to_vec();
     for child_id in root_children {
-        if tree.arena[child_id].text.starts_with("ip access-list") {
+        if tree[child_id].text.starts_with("ip access-list") {
             let mut sequence_number = 10;
-            let entries = tree.arena[child_id].children.as_slice().to_vec();
+            let entries = tree[child_id].children.as_slice().to_vec();
             for sub_id in entries {
-                let text = &tree.arena[sub_id].text;
+                let text = &tree[sub_id].text;
                 if text.starts_with("permit ")
                     || text.starts_with("deny ")
                     || &**text == "permit"
@@ -104,11 +104,11 @@ pub fn add_acl_sequence_numbers(tree: &mut Tree) {
 /// Panics if the internal static regular expression fails to compile.
 pub fn split_vlan_id_lists(tree: &mut Tree) {
     let vlan_re = crate::regex_cache::regex(r"^vlan \d[\d,\-]*$").expect("static pattern is valid");
-    let root_children = tree.arena[tree.root].children.as_slice().to_vec();
+    let root_children = tree[tree.root].children.as_slice().to_vec();
     for vlan_id in root_children {
-        let text = &tree.arena[vlan_id].text;
+        let text = &tree[vlan_id].text;
         if vlan_re.is_match(text)
-            && tree.arena[vlan_id].children.is_empty()
+            && tree[vlan_id].children.is_empty()
             && let Some((_, spec)) = text.split_once(' ')
             && (spec.contains(',') || spec.contains('-'))
             && let Ok(vlans) = expand_range(spec)

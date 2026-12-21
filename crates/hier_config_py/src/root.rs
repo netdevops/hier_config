@@ -1144,13 +1144,13 @@ impl PyHConfig {
             // an upper bound on the row count. Calling `all_children` purely to size
             // this would walk the whole tree an extra time and allocate a `Vec` to
             // throw away.
-            let mut rows = Vec::with_capacity(tree.arena.len());
+            let mut rows = Vec::with_capacity(tree.storage_len());
             // Tags and comments are empty on the overwhelming majority of lines.
             // Frozensets are immutable, so one shared instance can back every such
             // line instead of allocating two throwaway objects per line.
             let empty_set: Py<PyAny> = PyFrozenSet::empty(py)?.into_any().unbind();
             for node_id in tree.all_children_sorted(base.node_id) {
-                let node = &tree.arena[node_id];
+                let node = &tree[node_id];
                 // v3 dumped the recursive union of a node's own tags with its
                 // descendants', which is what `Tree::tags` computes.
                 let node_tags = tree.tags(node_id);
@@ -1342,7 +1342,7 @@ impl PyHConfig {
                 .into_iter()
                 .enumerate()
             {
-                let order_weight = tree.arena.get(node_id).map_or(0, |n| n.order_weight);
+                let order_weight = tree.get(node_id).map_or(0, |n| n.order_weight);
                 let data = node_data.get(&node_id);
                 let facts = data.and_then(|d| d.facts.as_ref());
                 let instances = data.and_then(|d| d.instances.as_ref());
@@ -1471,9 +1471,7 @@ impl PyHConfig {
             };
             if order_weight != 0 {
                 let mut tree = base.tree.write_node(node_id)?;
-                if let Some(node) = tree.arena.get_mut(node_id) {
-                    node.order_weight = order_weight;
-                }
+                tree.set_node_order_weight(node_id, order_weight);
             }
             if facts.is_none(py) && instances.is_none(py) {
                 continue;
