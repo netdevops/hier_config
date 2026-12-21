@@ -326,14 +326,40 @@ impl SharedTree {
         Ok(())
     }
 
-    /// Re-synchronizes the Rust rules only when the driver's `rules` object changed.
+    /// Re-synchronizes the Rust rules only when the driver's rules changed.
     ///
     /// [`Self::sync_rules`] serializes the whole rule set to JSON, which is far too
-    /// expensive to repeat on every property read. Reassigning `driver.rules`
-    /// (including `rules.model_copy(update=...)`) produces a new object, so an
-    /// identity comparison catches every supported way of changing the rules while
-    /// costing one `getattr` and one pointer compare on the common path.
+    /// expensive to repeat on every property read. Checking the recorded
+    /// [`RulesFingerprint`] catches both `driver.rules` reassignments and in-place
+    /// mutations of rule lists (such as `sectional_exiting.clear()`) without
+    /// re-serializing unchanged rules.
     pub fn sync_rules_if_stale(&self, py: Python<'_>) -> PyResult<()> {
+        let driver_opt = {
+            let guard = self.driver_obj.read_py()?;
+            guard.as_ref().map(|d| d.clone_ref(py))
+        };
+        let Some(driver) = driver_opt else {
+            return Ok(());
+        };
+        let driver_bound = driver.bind(py);
+        let Ok(rules_obj) = driver_bound.getattr("rules") else {
+            return Ok(());
+        };
+        if let Some(previous) = self.synced.read_py()?.clone()
+            && previous.matches(driver_bound, &rules_obj)?
+        {
+            return Ok(());
+        }
+        self.sync_rules(py)
+    }
+
+    /// Re-synchronizes only when `driver.rules` itself was replaced.
+    ///
+    /// Rendering without `sectional_exiting` reads only immutable scalar fields
+    /// (such as `indentation`), which can change only by reassigning
+    /// `driver.rules`. Skipping list-level inspection here avoids re-validating
+    /// unrelated mutable rule lists during plain rendering.
+    pub fn sync_rules_if_reassigned(&self, py: Python<'_>) -> PyResult<()> {
         let driver_opt = {
             let guard = self.driver_obj.read_py()?;
             guard.as_ref().map(|d| d.clone_ref(py))
