@@ -716,8 +716,12 @@ impl PyHConfigBase {
         py: Python<'_>,
         #[gen_stub(override_type(type_repr="bool", imports=()))] sectional_exiting: bool,
     ) -> PyResult<Vec<String>> {
-        // Sectional-exit rules may have been reassigned since the parse.
-        self.tree.sync_rules_if_stale(py)?;
+        // Sectional-exit rules may have been mutated in place since the parse.
+        if sectional_exiting {
+            self.tree.sync_rules_if_stale(py)?;
+        } else {
+            self.tree.sync_rules_if_reassigned(py)?;
+        }
         let tree = self.read_tree()?;
         Ok(tree.lines(self.node_id, sectional_exiting))
     }
@@ -729,7 +733,11 @@ impl PyHConfigBase {
         py: Python<'_>,
         #[gen_stub(override_type(type_repr="bool", imports=()))] sectional_exiting: bool,
     ) -> PyResult<Py<PyTuple>> {
-        self.tree.sync_rules_if_stale(py)?;
+        if sectional_exiting {
+            self.tree.sync_rules_if_stale(py)?;
+        } else {
+            self.tree.sync_rules_if_reassigned(py)?;
+        }
         let tree = self.read_tree()?;
         let lines = tree.lines(self.node_id, sectional_exiting);
         let tuple = PyTuple::new(py, lines)?;

@@ -1,7 +1,8 @@
 from abc import ABC
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import cache
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar, TypeVar, cast
 
 from pydantic import Field, PositiveInt, TypeAdapter
@@ -269,18 +270,45 @@ _REMOVED_HOOKS = (
 )
 
 
-#: Platforms whose stock post-load fixups are applied by the Rust core during
-#: parsing. Their Python equivalents stay public so custom drivers can reuse
-#: them, but re-running one over an already-fixed tree would be wasted work, so
-#: `hier_config.constructors` skips core-owned callbacks for these platforms.
-CORE_POST_LOAD_PLATFORMS: frozenset[Platform] = frozenset(
+#: Mapping from platform to the stock post-load callback names applied by the
+#: Rust core during parsing. Their Python equivalents stay public so custom
+#: drivers can reuse them, and `runs_in_core` checks both the `@core_owned`
+#: marker and this table so a core-owned helper reused on another platform still
+#: executes in Python.
+CORE_POST_LOAD_CALLBACKS: Mapping[Platform, frozenset[str]] = MappingProxyType(
     {
-        Platform.ARUBA_AOSCX,
-        Platform.CISCO_IOS,
-        Platform.CISCO_XR,
-        Platform.HP_PROCURVE,
+        Platform.ARUBA_AOSCX: frozenset(
+            {
+                "split_interface_vlan_trunk_allowed",
+                "split_vlan_id_lists",
+            }
+        ),
+        Platform.CISCO_IOS: frozenset(
+            {
+                "add_acl_sequence_numbers",
+                "remove_ipv4_acl_remarks",
+                "remove_ipv6_acl_sequence_numbers",
+                "split_vlan_id_lists",
+            }
+        ),
+        Platform.CISCO_XR: frozenset(
+            {
+                "fixup_xr_comments",
+            }
+        ),
+        Platform.HP_PROCURVE: frozenset(
+            {
+                "fixup_hp_procurve_aaa_port_access",
+                "fixup_hp_procurve_device_profile",
+                "fixup_hp_procurve_vlan",
+            }
+        ),
     }
 )
+
+#: Platforms whose stock post-load fixups are applied by the Rust core during
+#: parsing.
+CORE_POST_LOAD_PLATFORMS: frozenset[Platform] = frozenset(CORE_POST_LOAD_CALLBACKS)
 
 _CORE_OWNED_ATTR = "__hier_config_core_owned__"
 _CoreOwnedT = TypeVar("_CoreOwnedT", bound=Callable[..., object])
@@ -289,10 +317,11 @@ _CoreOwnedT = TypeVar("_CoreOwnedT", bound=Callable[..., object])
 def core_owned(callback: _CoreOwnedT) -> _CoreOwnedT:
     """Mark a stock callback or preprocessor implemented by the Rust core.
 
-    The marker suppresses the redundant Python pass for the platforms in
-    `CORE_POST_LOAD_PLATFORMS`. A custom driver on any other platform that
-    reuses one of these callbacks still gets it executed normally.
-    Stock preprocessor methods remain callable helpers, not override hooks.
+    The marker suppresses the redundant Python pass when `platform` is mapped
+    to `callback.__name__` in `CORE_POST_LOAD_CALLBACKS`. A custom driver on
+    any other platform that reuses one of these callbacks still gets it
+    executed normally. Stock preprocessor methods remain callable helpers, not
+    override hooks.
     """
     setattr(callback, _CORE_OWNED_ATTR, True)
     setattr(getattr(callback, "__func__", callback), _CORE_OWNED_ATTR, True)
@@ -303,9 +332,10 @@ def runs_in_core(
     callback: Callable[[HConfig], None], platform: Platform | None
 ) -> bool:
     """Report whether the core already applied `callback` for `platform`."""
-    return platform in CORE_POST_LOAD_PLATFORMS and getattr(
-        callback, _CORE_OWNED_ATTR, False
-    )
+    if platform is None or not getattr(callback, _CORE_OWNED_ATTR, False):
+        return False
+    callback_name = getattr(callback, "__name__", None)
+    return callback_name in CORE_POST_LOAD_CALLBACKS.get(platform, frozenset())
 
 
 class HConfigDriverBase(ABC):

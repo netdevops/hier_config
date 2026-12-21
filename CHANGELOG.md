@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ARUBA_AOSCX and CISCO_IOS was removed, because the core already performs
   it. Tuples of exact `str` lines skip the general per-item type check.
   Python signatures and custom-driver contracts are unchanged. See
-  `docs/dev/benchmarks.md` for measurements against v3.7.0.
+  `docs/dev/benchmarks.md` for measurements against v3.7.0. (#322)
 - Reduce Python loading overhead by passing built-in inputs to the native
   fast loader and parsing workflow inputs concurrently. String splitting,
   subclass iteration and running-config error precedence remain compatible. (#321)
