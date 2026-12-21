@@ -42,6 +42,12 @@ ignore = [
     "RUSTSEC-2025-0090",  # unic-emoji-char unmaintained
     "RUSTSEC-2025-0098",  # unic-ucd-version unmaintained
     "RUSTSEC-2025-0100",  # unic-ucd-ident unmaintained
+    # `chrono` is unmaintained with no safe upgrade available. It reaches us
+    # only through `pyo3-stub-gen` (`=0.23.0`), used for generating
+    # `hier_config/_hier_config_rust.pyi`, and does not process untrusted
+    # input. Listed individually so a genuinely new advisory still fails.
+    # Remove once `pyo3-stub-gen` drops `chrono`.
+    "RUSTSEC-2026-0543",  # chrono unmaintained
 ]
 
 [licenses]
