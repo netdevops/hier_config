@@ -40,7 +40,7 @@ impl StringPattern {
 }
 
 fn matches_regex(pattern: &str, text: &str) -> bool {
-    match crate::regex_cache::MatchRegex::cached(pattern) {
+    match crate::regex_cache::MatchRegex::local(pattern) {
         Ok(re) => re.is_match(text).unwrap_or_else(|error| {
             // A bounded-backtracking failure is not a match, but swallowing it
             // silently hides a broken rule; surface it on stderr like the other

@@ -22,6 +22,7 @@ workspace = true
 hier_config_core.workspace = true
 mimalloc = "0.1.52"
 pyo3.workspace = true
+rustc-hash.workspace = true
 pyo3-stub-gen = { version = "=0.23.0", default-features = false, features = ["infer_signature"] }
 serde.workspace = true
 serde_json.workspace = true

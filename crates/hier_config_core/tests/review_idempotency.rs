@@ -219,3 +219,46 @@ fn fortios_idempotent_attribute_round_trip_225() {
             .is_empty()
     );
 }
+
+#[test]
+fn reused_key_buffers_match_freshly_built_keys() {
+    use hier_config_core::{Driver, MatchRule, Platform};
+    let driver = Driver::for_platform(Platform::CiscoIos);
+    let deep = [
+        MatchRule::startswith("interface"),
+        MatchRule {
+            startswith: Some("ip address".into()),
+            re_search: Some(r"^ip address (\S+)".into()),
+            ..MatchRule::default()
+        },
+    ];
+    let shallow = [MatchRule::equals("hostname r1")];
+    let cases: [(&[&str], &[MatchRule]); 5] = [
+        (
+            &["interface Gi0/1", "ip address 10.0.0.1 255.255.255.0"],
+            &deep,
+        ),
+        (&["hostname r1"], &shallow),
+        (
+            &["interface Gi0/2", "no ip address 10.0.0.2 255.255.255.0"],
+            &deep,
+        ),
+        (&["interface Gi0/3"], &deep),
+        (&["logging console"], &[MatchRule::contains("nothing")]),
+    ];
+    let mut reused = Vec::new();
+    for (texts, rules) in cases {
+        driver
+            .try_idempotency_key_into(texts, rules, &mut reused)
+            .unwrap();
+        assert_eq!(
+            reused,
+            driver.try_idempotency_key(texts, rules).unwrap(),
+            "{texts:?}"
+        );
+        assert_eq!(
+            reused,
+            Driver::for_platform(Platform::CiscoIos).idempotency_key(texts, rules)
+        );
+    }
+}

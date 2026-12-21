@@ -1,7 +1,7 @@
 import pytest
 
 from hier_config import HConfig, RemediationPlugin, WorkflowRemediation
-from hier_config.exceptions import IncompatibleDriverError
+from hier_config.exceptions import DuplicateChildError, IncompatibleDriverError
 from hier_config.models import Platform, TagRule
 
 
@@ -20,6 +20,31 @@ def test_config_lengths(wfr: WorkflowRemediation) -> None:
     assert wfr.generated_config.children
     assert wfr.remediation_config.children
     assert wfr.rollback_config.children
+
+
+def test_from_strings_preserves_running_error_precedence() -> None:
+    with pytest.raises(DuplicateChildError, match="running"):
+        WorkflowRemediation.from_strings(
+            Platform.GENERIC, "running\nrunning", "generated\ngenerated"
+        )
+    with pytest.raises(DuplicateChildError, match="generated"):
+        WorkflowRemediation.from_strings(
+            Platform.GENERIC, "running", "generated\ngenerated"
+        )
+
+
+def test_from_strings_matches_separate_loads() -> None:
+    running = "interface Ethernet1\n description old\n"
+    intended = "interface Ethernet1\n description new\n"
+    workflow = WorkflowRemediation.from_strings(Platform.CISCO_IOS, running, intended)
+    assert (
+        workflow.running_config.dump_simple()
+        == HConfig.from_text(Platform.CISCO_IOS, running).dump_simple()
+    )
+    assert (
+        workflow.generated_config.dump_simple()
+        == HConfig.from_text(Platform.CISCO_IOS, intended).dump_simple()
+    )
 
 
 def test_apply_tags(

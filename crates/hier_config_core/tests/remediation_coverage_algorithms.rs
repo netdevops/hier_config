@@ -10,6 +10,36 @@ fn generic(text: &str) -> Tree {
 }
 
 #[test]
+fn future_negated_counterpart_matches_exact_text_and_custom_prefix() {
+    let driver = Driver {
+        negation_prefix: "undo ".to_string(),
+        ..Driver::default()
+    };
+    let source = parse_tree(
+        driver.clone(),
+        "undo service longer\nundo service\nundo café\nuntouched",
+    )
+    .unwrap();
+    let changes = parse_tree(driver, "service\ncafé\nnew").unwrap();
+    let (future, report) = future_with_report(&source, &changes, false).unwrap();
+    assert_eq!(
+        future.dump_simple(false),
+        ["new", "undo service longer", "untouched"]
+    );
+    assert!(report.unresolved_negations.is_empty());
+    assert!(report.idempotency_replacements.is_empty());
+    assert_eq!(
+        source.dump_simple(false),
+        [
+            "undo service longer",
+            "undo service",
+            "undo café",
+            "untouched"
+        ]
+    );
+}
+
+#[test]
 fn difference_ignores_acl_sequence_numbers_but_preserves_missing_entries() {
     let source = generic(
         "ip access-list extended FILTER\n  10 permit ip any any\n  20 deny tcp any any\nipv4 access-list OTHER\n  100 permit ip any any\nipv6 access-list V6\n  5 permit ipv6 any any\nno logging console\ndefault interface Ethernet1\ninterface Ethernet1\n  description retained\n  shutdown\nremoved section\n  child\n    grandchild",
@@ -73,21 +103,21 @@ fn remediation_marks_added_descendants_and_deleted_section_size() {
     let source = generic("removed\n  child\n    grandchild");
     let target = generic("added\n  child\n    grandchild");
     let delta = source.config_to_get_to(&target).unwrap();
-    let removed = delta.arena[delta.root].children.get("no removed").unwrap();
+    let removed = delta[delta.root].children.get("no removed").unwrap();
     assert_eq!(
-        delta.arena[removed]
+        delta[removed]
             .comments()
             .iter()
             .map(String::as_str)
             .collect::<Vec<_>>(),
         ["removes 2 lines"]
     );
-    assert!(!delta.arena[removed].new_in_config);
-    let added = delta.arena[delta.root].children.get("added").unwrap();
-    assert!(delta.arena[added].comments().contains("new section"));
-    assert!(delta.arena[added].new_in_config);
+    assert!(!delta[removed].new_in_config);
+    let added = delta[delta.root].children.get("added").unwrap();
+    assert!(delta[added].comments().contains("new section"));
+    assert!(delta[added].new_in_config);
     for id in delta.all_children(added) {
-        assert!(delta.arena[id].new_in_config);
+        assert!(delta[id].new_in_config);
     }
     assert_eq!(
         delta.dump_simple(false),
@@ -101,8 +131,8 @@ fn seeded_overwrite_replaces_existing_delta_section() {
         let source = generic("section\n  old");
         let target = generic("section\n  new");
         let mut delta = generic("section\n  pending");
-        let source_section = source.arena[source.root].children.get("section").unwrap();
-        let target_section = target.arena[target.root].children.get("section").unwrap();
+        let source_section = source[source.root].children.get("section").unwrap();
+        let target_section = target[target.root].children.get("section").unwrap();
         let root = delta.root;
         overwrite_with(
             &source,
@@ -114,11 +144,11 @@ fn seeded_overwrite_replaces_existing_delta_section() {
             negate,
         )
         .unwrap();
-        let new = delta.arena[root].children.get("section").unwrap();
-        assert!(delta.arena[new].comments().contains("re-create section"));
+        let new = delta[root].children.get("section").unwrap();
+        assert!(delta[new].comments().contains("re-create section"));
         if negate {
-            let dropped = delta.arena[root].children.get("no section").unwrap();
-            assert!(delta.arena[dropped].comments().contains("dropping section"));
+            let dropped = delta[root].children.get("no section").unwrap();
+            assert!(delta[dropped].comments().contains("dropping section"));
             // Python overwrite_with also retains an existing section's children
             // while renaming it to the negation.
             assert_eq!(
@@ -204,9 +234,9 @@ fn sectional_overwrite_modes_and_upstream_no_negate_projection_limitation() {
 #[test]
 fn children_equal_checks_config_and_tags_but_ignores_bookkeeping() {
     let source = generic("parent\n  child\n    grandchild");
-    let parent = source.arena[source.root].children.get("parent").unwrap();
-    let child = source.arena[parent].children.get("child").unwrap();
-    let leaf = source.arena[child].children.get("grandchild").unwrap();
+    let parent = source[source.root].children.get("parent").unwrap();
+    let child = source[parent].children.get("child").unwrap();
+    let leaf = source[child].children.get("grandchild").unwrap();
     for mutation in 0..7 {
         let mut target = source.clone();
         match mutation {
@@ -214,18 +244,20 @@ fn children_equal_checks_config_and_tags_but_ignores_bookkeeping() {
                 target.set_text(leaf, "different");
             }
             1 => {
-                target.arena[leaf].order_weight += 1;
+                let weight = target[leaf].order_weight + 1;
+                target.set_node_order_weight(leaf, weight);
             }
             2 => {
-                target.arena[leaf].tags_mut().insert("tag".to_owned());
+                target.tags_add(leaf, &["tag"]);
             }
             3 => {
-                target.arena[leaf]
-                    .comments_mut()
+                target
+                    .comments_mut(leaf)
+                    .unwrap()
                     .insert("comment".to_owned());
             }
             4 => {
-                target.arena[leaf].new_in_config = true;
+                target.set_new_in_config(leaf, true);
             }
             5 => {
                 target.add_child(child, "additional", false, false).unwrap();
@@ -263,7 +295,7 @@ fn future_reports_only_unresolved_and_idempotent_negations() {
         report
             .unresolved_negations
             .iter()
-            .map(|id| &*future.arena[*id].text)
+            .map(|id| &*future[*id].text)
             .collect::<Vec<_>>(),
         ["no nonexistent"]
     );
@@ -271,7 +303,7 @@ fn future_reports_only_unresolved_and_idempotent_negations() {
         report
             .idempotency_replacements
             .iter()
-            .map(|id| &*future.arena[*id].text)
+            .map(|id| &*future[*id].text)
             .collect::<Vec<_>>(),
         ["no logging console"]
     );

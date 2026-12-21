@@ -5,7 +5,17 @@ The Rust rewrite retains the main tree/driver/workflow API but includes explicit
 the profiled release build, not a proof that every future optimization requires
 an API break. Some measured hot paths are dominated by CPython object construction.
 
-This document records what is *left* to do. It lists the two remaining optimisations, what each would cost to unlock, and the measurements that justify them. Work that has already shipped is not tracked here — see `CHANGELOG.md` for history, [Performance & Benchmarks](benchmarks.md) for the 3.x to 4.0 benchmark story, [Architecture](architecture.md#core-tree-model) for the data-layout decisions and invariants that came out of it, and the [3.x → 4.0 migration guide](../user/rust-core-changes.md) for consumer-facing consequences.
+This document records the earlier profile and two proposed API-related
+optimisations, not an exhaustive list of remaining work. Subsequent parser
+changes found compatible native headroom; see the separately measured
+[parser layer](benchmarks.md#parser-layer-measurements),
+[Python loading layer](benchmarks.md#python-loading-layer-measurements) and
+[rules and remediation layer](benchmarks.md#rules-and-remediation-layer-measurements)
+and [copy/render layer](benchmarks.md#copy-and-rendering-layer-measurements).
+See `CHANGELOG.md` for
+history, [Architecture](architecture.md#core-tree-model) for data-layout
+invariants, and the [3.x → 4.0 migration guide](../user/rust-core-changes.md)
+for consumer-facing consequences.
 
 ---
 
@@ -24,9 +34,11 @@ Reference figures on an Apple M2 Max, release build (`maturin develop --release`
 
 Re-derive these with `pytest -m benchmark tests/benchmarks/test_perf_regression.py -v -s` rather than trusting any number written down here.
 
-**Only two operations have headroom left, and both are gated on the object model.** `parse`, `fast_load`, `deepcopy`, and `remediation` are Rust-bound and their compatible headroom has been collected; the split below is why.
+**The earlier profile identified two operations gated on the object model.**
+It did not rule out further compatible improvements to Rust-bound operations;
+the later parser measurements demonstrate that the old baseline was not a floor.
 
-### Why the rest is finished
+### Historical workload breakdown
 
 Measured against a native Rust harness running the same logical operation with no interpreter involved:
 
@@ -41,7 +53,10 @@ Measured against a native Rust harness running the same logical operation with n
 !!! note
     These absolute timings predate the optimisation passes and are **not** current; the table is kept for its proportions, which still hold. Use the calibration table above for absolute figures.
 
-The two expensive operations are almost entirely CPython-bound. No amount of Rust optimisation moves them — they are limited by how many Python objects must be allocated and how those objects are shaped, both fixed by the public API. Everything else is dominated by core work, where the headroom has already been taken.
+The two expensive operations were almost entirely CPython-bound in that
+profile. They are limited by how many Python objects must be allocated and how
+those objects are shaped. The other operations were dominated by core work, but
+should be remeasured rather than assumed to have no headroom.
 
 For calibration, `dump` is already **~2.2x faster than the fastest pure-Python equivalent** (2.103 ms building the same 3223 `DumpLine` objects in a tight Python loop). This is not Rust performance left on the table; it is the cost of the object model.
 
@@ -49,7 +64,7 @@ For calibration, `dump` is already **~2.2x faster than the fastest pure-Python e
 
 ## 1. Change `DumpLine` from a pydantic model to a `__slots__` class
 
-**Gain:** ~45% of `dump` — the largest absolute win available, and the **only** remaining lever on `dump`.
+**Gain:** the earlier profile estimated ~45% of Python object construction cost.
 **Cost:** a major version. Breaks every consumer relying on pydantic behaviour.
 **Status:** not taken in 4.0 because its decision gate (below) was never run. It now waits for 5.0.
 
@@ -64,7 +79,17 @@ The binding already bypasses pydantic's `__init__` entirely — `object.__new__`
 | plain `dict` per row | 0.668 ms |
 | **current Rust implementation** | **0.941 ms** |
 
-At ~246 ns per line against a measured floor of ~250 ns for constructing objects of this shape at all, **there is no Rust-side headroom left in `dump`.** A plain `__slots__` class carrying `depth`, `text`, `tags`, `comments`, `new_in_config` needs one allocation and no `__dict__`, which is where the ~45% comes from. Changing the class is the only thing that can move this number.
+The earlier ~246 ns per line estimate was close to its Python construction
+floor, not a lower bound on the whole operation. The copy/render layer retains
+the Pydantic models and serialized shape, but computes depths and recursive
+tags during one native walk. Its separately measured `dump()` takes 2.636 ms
+for 7,423 nodes versus 14.898 ms in v3.7.0. Object construction still dominates
+large dumps; remeasure the current layer before deciding whether a public model
+change is worth its compatibility cost.
+
+A plain `__slots__` class carrying `depth`, `text`, `tags`, `comments` and
+`new_in_config` would need one allocation and no `__dict__`. That remains an
+unimplemented, breaking proposal rather than a prerequisite for native gains.
 
 ### What it breaks
 
@@ -112,7 +137,8 @@ What is left is the `Py::new` per node itself. That is only avoidable by not con
 ## What is not worth attempting
 
 - **More Rust-side work on `dump`.** It is at ~246 ns/line against a ~250 ns CPython floor. Item 1 or nothing.
-- **More work on `remediation`, `parse`, `fast_load`, or `deepcopy`.** All Rust-bound with the compatible headroom already collected. Confirm against a native harness before assuming otherwise.
+- **Assuming Rust-bound operations cannot improve further.** The parser layer
+  invalidated that earlier conclusion; profile and measure each candidate.
 - **Dropping node interning wholesale** rather than the current conservative split. The extra gain over keeping single-node identity is small, and it breaks the one identity case the suite pins. See [Architecture](architecture.md#core-tree-model).
 - **Removing `Dump` / `DumpLine` from the public surface.** Serialising a config is a legitimate documented use case; changing the class shape is justified, deleting the API is not.
 
@@ -130,6 +156,9 @@ What is left is the `Py::new` per node itself. That is only avoidable by not con
 
 ## Realistic ceiling
 
-Taking both items would land `iteration` at ~0.026 units and `dump` at ~0.15. Nothing else moves.
+In the earlier profile, taking both items was projected to land `iteration` at
+~0.026 units and `dump` at ~0.15; those projections are not current ceilings.
 
-A blanket "2x across the board" is **not** achievable while the current API holds — that is a measured result, not a prediction. The work already done cleared 1.35–1.86x on the Rust-bound operations and 2.6x on `iteration`, and moved `dump` almost not at all. The remaining gains are concentrated in exactly two operations, and both are paid for in compatibility or in new API surface.
+Those earlier measurements did not establish a blanket limit for other
+workloads or later native changes. Re-run the gates and compare like-for-like
+before drawing conclusions about remaining headroom.

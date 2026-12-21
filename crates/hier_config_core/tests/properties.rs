@@ -96,8 +96,8 @@ fn load_all_corpus_fragments(cases_dir: &Path) -> HashMap<Platform, Vec<Fragment
 
                 let neg_prefix = tree.driver.negation_prefix.trim();
 
-                for child_id in tree.arena[tree.root].children.iter() {
-                    let header = tree.arena[child_id].text.to_string();
+                for child_id in tree[tree.root].children.iter() {
+                    let header = tree[child_id].text.to_string();
                     let is_negation = (!neg_prefix.is_empty() && header.starts_with(neg_prefix))
                         || header.starts_with("no ")
                         || header.starts_with("undo ")
@@ -109,7 +109,7 @@ fn load_all_corpus_fragments(cases_dir: &Path) -> HashMap<Platform, Vec<Fragment
                     }
 
                     let seen_children: Vec<NodeId> =
-                        seen_tree.arena[seen_tree.root].children.iter().collect();
+                        seen_tree[seen_tree.root].children.iter().collect();
                     if tree
                         .idempotent_for(child_id, &seen_tree, &seen_children)
                         .is_some()
