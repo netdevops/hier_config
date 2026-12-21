@@ -3,7 +3,7 @@ use crate::tree::node::Node;
 use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
+use std::collections::hash_map::{Entry, RandomState};
 use std::hash::{BuildHasher, BuildHasherDefault, Hash, Hasher};
 use std::sync::Arc;
 
@@ -126,14 +126,14 @@ impl Hasher for StoredHash {
 /// Hash table behind a large [`Index`], keyed by text with cached hashes.
 #[derive(Debug, Clone)]
 struct HashedIndex {
-    state: foldhash::fast::RandomState,
+    state: RandomState,
     table: HashMap<HashedKey, NodeId, BuildHasherDefault<StoredHash>>,
 }
 
 impl HashedIndex {
     fn with_capacity(capacity: usize) -> Self {
         Self {
-            state: foldhash::fast::RandomState::default(),
+            state: RandomState::new(),
             table: HashMap::with_capacity_and_hasher(capacity, BuildHasherDefault::default()),
         }
     }
@@ -741,5 +741,49 @@ mod tests {
         let other: &dyn KeyView = &same_hash_other_text;
         assert!(other != stored_view);
         assert_eq!(stored, stored.clone());
+    }
+
+    #[test]
+    fn get_at_uses_positional_shortcut_when_texts_are_distinct() {
+        let mut arena = Arena::new();
+        let a = arena.insert(Node::new("alpha", None));
+        let b = arena.insert(Node::new("beta", None));
+        let c = arena.insert(Node::new("gamma", None));
+
+        let mut children = Children::new();
+        for node_id in [a, b, c] {
+            let text = Arc::clone(&arena.get(node_id).unwrap().text);
+            children.append(&text, node_id, true);
+        }
+
+        // Exact position hit takes the shortcut.
+        assert_eq!(children.get_at(0, "alpha", &arena), Some(a));
+        assert_eq!(children.get_at(1, "beta", &arena), Some(b));
+        assert_eq!(children.get_at(2, "gamma", &arena), Some(c));
+
+        // Wrong position or out-of-bounds falls back to the text index.
+        assert_eq!(children.get_at(2, "alpha", &arena), Some(a));
+        assert_eq!(children.get_at(99, "beta", &arena), Some(b));
+        assert_eq!(children.get_at(0, "missing", &arena), None);
+    }
+
+    #[test]
+    fn get_at_falls_back_to_first_child_when_texts_repeat() {
+        let mut arena = Arena::new();
+        let first = arena.insert(Node::new("dup", None));
+        let middle = arena.insert(Node::new("other", None));
+        let second = arena.insert(Node::new("dup", None));
+
+        let mut children = Children::new();
+        for node_id in [first, middle, second] {
+            let text = Arc::clone(&arena.get(node_id).unwrap().text);
+            children.append(&text, node_id, true);
+        }
+
+        // Index has fewer entries than children, so asking at the second
+        // duplicate's position must fall back and still return the first child.
+        assert_eq!(children.get_at(2, "dup", &arena), Some(first));
+        assert_eq!(children.get_at(0, "dup", &arena), Some(first));
+        assert_eq!(children.get_at(1, "other", &arena), Some(middle));
     }
 }
