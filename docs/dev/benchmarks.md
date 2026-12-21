@@ -113,10 +113,7 @@ synthetic parse timings do not predict production throughput.
 
 For an 8,431-line tuple input, reusing the fast loader's indentation scan
 measured 0.680 ms versus 0.726 ms before that change (one best-of-three
-measurement each). At that layer the optional relative fast-load benchmark still failed:
-tuple loading took 0.693 ms versus 0.561 ms for text parsing. The subsequent
-loading layer addresses Python input extraction without changing its 1.1x
-assertion.
+measurement each).
 
 ---
 
@@ -435,10 +432,10 @@ remediation and platform code read nodes through accessors (`get`,
 `storage_len`) and update them through narrow setters. This keeps the
 child-index invariants in one module. On top of that boundary:
 
-- **Indexed child lookup**: `Children` keeps its text index in a
-  `foldhash`-hashed map. The index is maintained when children are inserted,
-  removed or reordered, and `get_at` gives positional access without
-  rebuilding the index.
+- **Indexed child lookup**: `Children` keeps its text index in a small linear
+  list that promotes to a cached-hash `SipHash` map. The index is maintained
+  when children are inserted, removed or reordered, and `get_at` gives
+  positional access without rebuilding the index.
 - **Arena reservation**: `Tree::reserve_nodes` sizes the arena before bulk
   insertion. `shrink_node_storage` releases capacity only after a large
   overestimate, so estimates that are close never cause a reallocation.

@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- A Criterion benchmark harness for core workflows: `cargo bench -p hier_config_core --bench workflows`. `criterion` and `mimalloc` are dev-dependencies only.
+- A Criterion benchmark harness for core workflows: `cargo bench -p hier_config_core --bench workflows`. `criterion` and `mimalloc` are dev-dependencies only. (#319)
 
 ### Changed
 
@@ -26,14 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/dev/benchmarks.md` for measurements against v3.7.0.
 - Reduce Python loading overhead by passing built-in inputs to the native
   fast loader and parsing workflow inputs concurrently. String splitting,
-  subclass iteration and running-config error precedence remain compatible.
+  subclass iteration and running-config error precedence remain compatible. (#321)
 - Reduce parser overhead with fused line scanning, cached prepared substitutions,
   bounded arena reservation, and a conservative prefilter for matching-only
   backtracking regexes. A prefilter-proven nonmatch can now avoid an error that
   previously hit the backtracking limit; possible matches still report limit
   failures. Python signatures are unchanged. See `docs/dev/benchmarks.md` for
-  measurements against v3.7.0.
-- Faster parsing, remediation, `future()`, rollback and diffs. The 4.0 Python API is unchanged. Speedups over 4.0.0 are 1.1-2.0x, measured in `docs/dev/benchmarks.md`. Tree storage is now private to the core crate. Child lookup uses a `foldhash`-indexed map, and the arena reserves capacity before bulk inserts.
+  measurements against v3.7.0. (#320)
+- Faster parsing, remediation, `future()`, rollback and diffs. The 4.0 Python API is unchanged. Speedups over 4.0.0 are 1.1-2.0x, measured in `docs/dev/benchmarks.md`. Tree storage is now private to the core crate. Child lookup uses a linear-to-hashed index with cached `SipHash` hashes, and the arena reserves capacity before bulk inserts. (#319)
 
 ### Fixed
 
