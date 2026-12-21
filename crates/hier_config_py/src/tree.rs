@@ -1,5 +1,6 @@
 //! Shared tree state and handle interning cache.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use hier_config_core::{NodeId, Platform, Tree};
@@ -60,6 +61,10 @@ pub struct SharedTree {
     // unseeded Fx hasher cannot be flooded by crafted input.
     pub node_data: RwLock<FxHashMap<NodeId, NodePyData>>,
     pub intern_cache: RwLock<FxHashMap<NodeId, Py<PyWeakrefReference>>>,
+    /// Set whenever a non-exact `HConfigChild` subclass handle is inserted into
+    /// `intern_cache` (via cross-tree `move()`), so native copy/merge fast paths
+    /// can skip scanning `intern_cache` in the common case.
+    pub has_non_exact_interned: AtomicBool,
     /// Weak handle to the owning `HConfig`.
     ///
     /// A strong `Py<PyAny>` here would close a reference cycle through the Rust
@@ -295,6 +300,7 @@ impl SharedTree {
             platform,
             node_data: RwLock::new(FxHashMap::default()),
             intern_cache: RwLock::new(FxHashMap::default()),
+            has_non_exact_interned: AtomicBool::new(false),
             root_handle: RwLock::new(None),
             driver_obj: RwLock::new(None),
             synced: RwLock::new(None),
@@ -499,6 +505,20 @@ impl SharedTree {
         }
 
         Ok(child)
+    }
+
+    /// Returns `true` when `intern_cache` holds a live handle that is a Python
+    /// subclass of `HConfigChild` (for example after a cross-tree `move()`).
+    pub(crate) fn has_live_non_exact_handle(&self, py: Python<'_>) -> PyResult<bool> {
+        if !self.has_non_exact_interned.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let cache = self.intern_cache.read_py()?;
+        Ok(cache.values().any(|weak| {
+            weak.bind(py)
+                .upgrade()
+                .is_some_and(|alive| !alive.is_exact_instance_of::<crate::child::PyHConfigChild>())
+        }))
     }
 
     /// Materializes handles for many nodes at once.

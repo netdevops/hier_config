@@ -380,8 +380,10 @@ impl PyHConfig {
         let py = slf.py();
         let slf_obj = slf.into_py_any(py)?;
         let slf_bound = slf_obj.bind(py);
-        // A stock `HConfig` has no `add_deep_copy_of` override to honour, so a
-        // stock source from another tree is merged natively, child by child.
+        // A stock `HConfig` with no live `HConfigChild` subclass handles in its
+        // intern cache (e.g. from a cross-tree `move()`) has no
+        // `add_deep_copy_of` override to honour, so a stock source from another
+        // tree is merged natively, child by child.
         let native_target = slf_bound
             .cast_exact::<Self>()
             .ok()
@@ -389,6 +391,7 @@ impl PyHConfig {
 
         let merge_single = |other_obj: &Bound<'_, PyAny>| -> PyResult<()> {
             if let Some(target_tree) = &native_target
+                && !target_tree.has_live_non_exact_handle(py)?
                 && let Ok(source) = other_obj.cast_exact::<Self>()
             {
                 let source_tree = Arc::clone(&source.as_super().borrow().tree);

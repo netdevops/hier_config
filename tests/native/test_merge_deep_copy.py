@@ -8,16 +8,11 @@ Python dispatch path that `HConfig` subclasses still take.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import pytest
 
-from hier_config import HConfig, get_hconfig, get_hconfig_driver
+from hier_config import HConfig, HConfigChild, get_hconfig, get_hconfig_driver
 from hier_config.exceptions import DuplicateChildError
 from hier_config.models import Instance, Platform
-
-if TYPE_CHECKING:
-    from hier_config.child import HConfigChild
 
 InstanceRecord = tuple[int, tuple[str, ...], tuple[str, ...]]
 NodeRecord = tuple[
@@ -245,3 +240,83 @@ def test_merged_duplicate_siblings_keep_per_occurrence_instances() -> None:
         )
         for label in ("first", "second")
     ]
+
+
+def test_merge_honors_subclass_handle_moved_into_target() -> None:
+    """Cross-tree `move()` of a child subclass keeps its merge dispatch."""
+    calls: list[str] = []
+
+    class TracingChild(HConfigChild):
+        """Overrides `add_deep_copy_of` to confirm Python dispatch runs."""
+
+        def add_deep_copy_of(
+            self, child_to_add: HConfigChild, *, merged: bool = False
+        ) -> HConfigChild:
+            calls.append(child_to_add.text)
+            return super().add_deep_copy_of(child_to_add, merged=merged)
+
+    origin = get_hconfig(Platform.CISCO_IOS)
+    moved = TracingChild(origin, "interface Ethernet1")
+    target = get_hconfig(Platform.CISCO_IOS)
+    moved.move(target)
+
+    first = _source("r1", "shutdown")
+    target.merge(first)
+    assert calls == ["description uplink", "shutdown"]
+
+    second = _source("r2", "mtu 9000")
+    target.add_deep_copy_of(_interface(second), merged=True)
+    assert calls == [
+        "description uplink",
+        "shutdown",
+        "description uplink",
+        "mtu 9000",
+    ]
+    assert [child.text for child in moved.children] == [
+        "description uplink",
+        "shutdown",
+        "mtu 9000",
+    ]
+    assert [item.id for item in moved.instances] == [id(first), id(second)]
+
+
+def test_merged_cross_tree_copy_records_instances_before_depth_error() -> None:
+    """Partial merged copies failing at `MAX_TREE_DEPTH` record copied instances."""
+    source = get_hconfig(Platform.GENERIC)
+    parent: HConfig | HConfigChild = source
+    for level in range(4):
+        parent = parent.add_child(f"level {level}")
+        parent.comments.add(f"parent {level}")
+        leaf = parent.add_child(f"leaf {level}")
+        leaf.comments.add(f"comment {level}")
+        leaf.tags_add(f"tag {level}")
+
+    target = get_hconfig(Platform.GENERIC)
+    deep: HConfig | HConfigChild = target
+    for level in range(1_000 - 3):
+        deep = deep.add_child(f"d{level}")
+
+    top = source.get_child(equals="level 0")
+    assert top is not None
+    with pytest.raises(RecursionError, match="1000"):
+        deep.add_deep_copy_of(top, merged=True)
+
+    copied = list(deep.all_children())
+    copied_texts = {child.text for child in copied}
+    assert copied_texts == {
+        "level 0",
+        "leaf 0",
+        "level 1",
+        "leaf 1",
+        "level 2",
+    }
+    source_nodes = {child.text: child for child in source.all_children()}
+    for child in copied:
+        origin = source_nodes[child.text]
+        assert child.instances == [
+            Instance(
+                id=id(source),
+                comments=frozenset(origin.comments),
+                tags=origin.tags,
+            )
+        ]

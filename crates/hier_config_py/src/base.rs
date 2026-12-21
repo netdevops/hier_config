@@ -457,10 +457,14 @@ impl PyHConfigBase {
         >,
         #[gen_stub(override_type(type_repr="bool", imports=()))] merged: bool,
     ) -> PyResult<Py<PyAny>> {
-        // Copies from another tree run natively: a stock `HConfigChild` source
-        // exposes nothing overridable, and every handle the recursion would
-        // dispatch to is a natively created, exact `HConfigChild`.
-        if child_to_add.is_exact_instance_of::<crate::child::PyHConfigChild>() {
+        // Copies from another tree run natively when the source is an exact
+        // `HConfigChild` and the target tree holds no live `HConfigChild`
+        // subclass handle (which a cross-tree `move()` can place in
+        // `intern_cache`). Otherwise fall back to Python so subclass
+        // `add_deep_copy_of` overrides still run.
+        if child_to_add.is_exact_instance_of::<crate::child::PyHConfigChild>()
+            && !self.tree.has_live_non_exact_handle(py)?
+        {
             let source = child_to_add.cast::<Self>()?.borrow();
             if !Arc::ptr_eq(&self.tree, &source.tree) {
                 let (source_tree, source_id) = (Arc::clone(&source.tree), source.node_id);

@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   batches. Python signatures and dump shapes are unchanged; equal frozen
   `Instance` records may share identity, while each node retains its own mutable
   instance list. Subclass merge dispatch and same-tree copies remain supported.
-  See `docs/dev/benchmarks.md` for this layer's measurements against v3.7.0.
+  See `docs/dev/benchmarks.md` for this layer's measurements against v3.7.0. (#323)
 - Speed up rule handling and remediation. Python driver rules are now
   re-synced only when their content changes, and derived trees share the
   synced rules. Compiled match regexes and lineage lookups are reused.
