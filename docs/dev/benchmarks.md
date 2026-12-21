@@ -78,15 +78,7 @@ wheels). Its statistics come from the same full run:
 | Remediation 50k lines | 818.3 us | 848.9 us | 5 |
 | Iteration 10k lines | 288.6 us | 304.4 us | 2,624 |
 
-The existing tuple-loader 1.1x assertion remains unchanged, as do all other
-existing thresholds, skips and xfails. The new string comparison also uses 1.1x.
-At sub-millisecond scale the tuple assertion is timing-sensitive. The
-experimental unsafe `PyUnicode_AsUTF8AndSize` / `borrowed_utf8` fast path was
-rejected; tuple loading again uses safe PyO3 `cast_exact` / `to_str` with the
-subclass fallback. Surrogate, subclass and invalid-item error assertions still
-pass.
-
-The inherited `unsafe` `generic_setattr` / `generic_new` dump helpers were also
+The inherited `unsafe` `generic_setattr` / `generic_new` dump helpers were
 removed, so the Python binding contains no `unsafe` code. `dump()` now assigns
 each `DumpLine`'s `__dict__`, fields set, extra and private slots through
 Pydantic's member descriptors in batched `map` passes, avoiding an argument
@@ -102,8 +94,9 @@ raised to 0.70 (about 10% headroom over the CI measurement). No faster safe
 construction was found: `dict(zip(...))` and pre-sized dict copies were not
 faster than the current descriptor passes.
 
-The smaller fast-load margin and intermittent benchmark failures are an
-accepted, documented caveat, not an open blocker or a claim of repeatability.
+The narrow fast-load margin against the unchanged 1.1x tuple-loader assertion
+and intermittent benchmark failures are an accepted, documented caveat, not an
+open blocker or a claim of repeatability.
 After all local gates completed on the final safe build, 70 fresh-process
 isolated repeats passed 60/70 at one-minute host load averages of 8.70-9.21
 (the shared host was not idle). Printed ratios were 0.9x (37), 1.0x (30) and
@@ -279,10 +272,7 @@ synthetic parse timings do not predict production throughput.
 
 For an 8,431-line tuple input, reusing the fast loader's indentation scan
 measured 0.680 ms versus 0.726 ms before that change (one best-of-three
-measurement each). At that layer the optional relative fast-load benchmark still failed:
-tuple loading took 0.693 ms versus 0.561 ms for text parsing. The subsequent
-loading layer addresses Python input extraction without changing its 1.1x
-assertion.
+measurement each).
 
 ---
 
@@ -601,10 +591,10 @@ remediation and platform code read nodes through accessors (`get`,
 `storage_len`) and update them through narrow setters. This keeps the
 child-index invariants in one module. On top of that boundary:
 
-- **Indexed child lookup**: `Children` keeps its text index in a
-  `foldhash`-hashed map. The index is maintained when children are inserted,
-  removed or reordered, and `get_at` gives positional access without
-  rebuilding the index.
+- **Indexed child lookup**: `Children` keeps its text index in a small linear
+  list that promotes to a cached-hash `SipHash` map. The index is maintained
+  when children are inserted, removed or reordered, and `get_at` gives
+  positional access without rebuilding the index.
 - **Arena reservation**: `Tree::reserve_nodes` sizes the arena before bulk
   insertion. `shrink_node_storage` releases capacity only after a large
   overestimate, so estimates that are close never cause a reallocation.

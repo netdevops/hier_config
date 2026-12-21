@@ -1,5 +1,6 @@
 //! Shared tree state and handle interning cache.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use hier_config_core::{NodeId, Platform, Tree};
@@ -60,6 +61,10 @@ pub struct SharedTree {
     // unseeded Fx hasher cannot be flooded by crafted input.
     pub node_data: RwLock<FxHashMap<NodeId, NodePyData>>,
     pub intern_cache: RwLock<FxHashMap<NodeId, Py<PyWeakrefReference>>>,
+    /// Set whenever a non-exact `HConfigChild` subclass handle is inserted into
+    /// `intern_cache` (via cross-tree `move()`), so native copy/merge fast paths
+    /// can skip scanning `intern_cache` in the common case.
+    pub has_non_exact_interned: AtomicBool,
     /// Weak handle to the owning `HConfig`.
     ///
     /// A strong `Py<PyAny>` here would close a reference cycle through the Rust
@@ -295,6 +300,7 @@ impl SharedTree {
             platform,
             node_data: RwLock::new(FxHashMap::default()),
             intern_cache: RwLock::new(FxHashMap::default()),
+            has_non_exact_interned: AtomicBool::new(false),
             root_handle: RwLock::new(None),
             driver_obj: RwLock::new(None),
             synced: RwLock::new(None),
@@ -326,14 +332,40 @@ impl SharedTree {
         Ok(())
     }
 
-    /// Re-synchronizes the Rust rules only when the driver's `rules` object changed.
+    /// Re-synchronizes the Rust rules only when the driver's rules changed.
     ///
     /// [`Self::sync_rules`] serializes the whole rule set to JSON, which is far too
-    /// expensive to repeat on every property read. Reassigning `driver.rules`
-    /// (including `rules.model_copy(update=...)`) produces a new object, so an
-    /// identity comparison catches every supported way of changing the rules while
-    /// costing one `getattr` and one pointer compare on the common path.
+    /// expensive to repeat on every property read. Checking the recorded
+    /// [`RulesFingerprint`] catches both `driver.rules` reassignments and in-place
+    /// mutations of rule lists (such as `sectional_exiting.clear()`) without
+    /// re-serializing unchanged rules.
     pub fn sync_rules_if_stale(&self, py: Python<'_>) -> PyResult<()> {
+        let driver_opt = {
+            let guard = self.driver_obj.read_py()?;
+            guard.as_ref().map(|d| d.clone_ref(py))
+        };
+        let Some(driver) = driver_opt else {
+            return Ok(());
+        };
+        let driver_bound = driver.bind(py);
+        let Ok(rules_obj) = driver_bound.getattr("rules") else {
+            return Ok(());
+        };
+        if let Some(previous) = self.synced.read_py()?.clone()
+            && previous.matches(driver_bound, &rules_obj)?
+        {
+            return Ok(());
+        }
+        self.sync_rules(py)
+    }
+
+    /// Re-synchronizes only when `driver.rules` itself was replaced.
+    ///
+    /// Rendering without `sectional_exiting` reads only immutable scalar fields
+    /// (such as `indentation`), which can change only by reassigning
+    /// `driver.rules`. Skipping list-level inspection here avoids re-validating
+    /// unrelated mutable rule lists during plain rendering.
+    pub fn sync_rules_if_reassigned(&self, py: Python<'_>) -> PyResult<()> {
         let driver_opt = {
             let guard = self.driver_obj.read_py()?;
             guard.as_ref().map(|d| d.clone_ref(py))
@@ -473,6 +505,20 @@ impl SharedTree {
         }
 
         Ok(child)
+    }
+
+    /// Returns `true` when `intern_cache` holds a live handle that is a Python
+    /// subclass of `HConfigChild` (for example after a cross-tree `move()`).
+    pub(crate) fn has_live_non_exact_handle(&self, py: Python<'_>) -> PyResult<bool> {
+        if !self.has_non_exact_interned.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let cache = self.intern_cache.read_py()?;
+        Ok(cache.values().any(|weak| {
+            weak.bind(py)
+                .upgrade()
+                .is_some_and(|alive| !alive.is_exact_instance_of::<crate::child::PyHConfigChild>())
+        }))
     }
 
     /// Materializes handles for many nodes at once.

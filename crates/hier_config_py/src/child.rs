@@ -502,10 +502,15 @@ impl PyHConfigChild {
 
             // Register in target tree's intern_cache
             let weak_ref = pyo3::types::PyWeakrefReference::new(slf)?;
-            target_tree
-                .intern_cache
-                .write_py()?
-                .insert(new_node_id, weak_ref.unbind());
+            {
+                let mut cache = target_tree.intern_cache.write_py()?;
+                if !slf.is_exact_instance_of::<Self>() {
+                    target_tree
+                        .has_non_exact_interned
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+                cache.insert(new_node_id, weak_ref.unbind());
+            }
 
             Ok(())
         }

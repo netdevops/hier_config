@@ -457,10 +457,14 @@ impl PyHConfigBase {
         >,
         #[gen_stub(override_type(type_repr="bool", imports=()))] merged: bool,
     ) -> PyResult<Py<PyAny>> {
-        // Copies from another tree run natively: a stock `HConfigChild` source
-        // exposes nothing overridable, and every handle the recursion would
-        // dispatch to is a natively created, exact `HConfigChild`.
-        if child_to_add.is_exact_instance_of::<crate::child::PyHConfigChild>() {
+        // Copies from another tree run natively when the source is an exact
+        // `HConfigChild` and the target tree holds no live `HConfigChild`
+        // subclass handle (which a cross-tree `move()` can place in
+        // `intern_cache`). Otherwise fall back to Python so subclass
+        // `add_deep_copy_of` overrides still run.
+        if child_to_add.is_exact_instance_of::<crate::child::PyHConfigChild>()
+            && !self.tree.has_live_non_exact_handle(py)?
+        {
             let source = child_to_add.cast::<Self>()?.borrow();
             if !Arc::ptr_eq(&self.tree, &source.tree) {
                 let (source_tree, source_id) = (Arc::clone(&source.tree), source.node_id);
@@ -830,8 +834,12 @@ impl PyHConfigBase {
         py: Python<'_>,
         #[gen_stub(override_type(type_repr="bool", imports=()))] sectional_exiting: bool,
     ) -> PyResult<Vec<String>> {
-        // Sectional-exit rules may have been reassigned since the parse.
-        self.tree.sync_rules_if_stale(py)?;
+        // Sectional-exit rules may have been mutated in place since the parse.
+        if sectional_exiting {
+            self.tree.sync_rules_if_stale(py)?;
+        } else {
+            self.tree.sync_rules_if_reassigned(py)?;
+        }
         let tree = self.read_tree()?;
         Ok(tree.lines(self.node_id, sectional_exiting))
     }
@@ -843,7 +851,11 @@ impl PyHConfigBase {
         py: Python<'_>,
         #[gen_stub(override_type(type_repr="bool", imports=()))] sectional_exiting: bool,
     ) -> PyResult<Py<PyTuple>> {
-        self.tree.sync_rules_if_stale(py)?;
+        if sectional_exiting {
+            self.tree.sync_rules_if_stale(py)?;
+        } else {
+            self.tree.sync_rules_if_reassigned(py)?;
+        }
         let tree = self.read_tree()?;
         let lines = tree.lines(self.node_id, sectional_exiting);
         let tuple = PyTuple::new(py, lines)?;

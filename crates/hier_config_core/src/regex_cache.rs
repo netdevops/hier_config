@@ -119,7 +119,7 @@ impl MatchRegex {
     pub fn local(pattern: &str) -> Result<Self, String> {
         type Entry = (Box<str>, Result<MatchRegex, String>);
         thread_local! {
-            static MEMO: std::cell::RefCell<foldhash::HashMap<(usize, usize), Entry>> =
+            static MEMO: std::cell::RefCell<HashMap<(usize, usize), Entry>> =
                 std::cell::RefCell::default();
         }
         let key = (pattern.as_ptr() as usize, pattern.len());

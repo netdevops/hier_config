@@ -107,6 +107,18 @@ def test_core_owned_helper_still_runs_for_a_custom_generic_driver() -> None:
     assert config.get_child(equals="vlan 20") is not None
 
 
+@pytest.mark.parametrize("platform", (Platform.CISCO_XR, Platform.HP_PROCURVE))
+def test_core_owned_helper_still_runs_on_other_core_platforms(
+    platform: Platform,
+) -> None:
+    """Only platforms whose core implements a callback may skip its Python pass."""
+    driver = get_hconfig_driver(platform)
+    driver.rules.post_load_callbacks.append(split_vlan_id_lists)
+    assert not runs_in_core(split_vlan_id_lists, platform)
+    config = get_hconfig(driver, "vlan 10,20\n")
+    assert config.dump_simple() == ("vlan 10", "vlan 20")
+
+
 @pytest.mark.parametrize("platform", list(Platform))
 def test_all_platforms_support_additive_callbacks(platform: Platform) -> None:
     driver = get_hconfig_driver(platform)
